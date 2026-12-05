@@ -775,6 +775,20 @@ export class WorldRenderer {
     this._onViewpointChange = typeof cb === 'function' ? cb : null;
   }
 
+  setOnBuildingCutaway(cb) {
+    this._onBuildingCutaway = typeof cb === 'function' ? cb : null;
+  }
+
+  getCutawayState() {
+    return { ...this._cutaway };
+  }
+
+  trackWorldPos(x, y = 0.28, z = 0) {
+    this.camTargetFocus.set(Number(x) || 0, Number(y) || 0, Number(z) || 0);
+    this._clampFocusToBounds(this.camTargetFocus);
+    this._panVelocity.set(0, 0, 0);
+  }
+
   setDirectCanvasInput(enabled) {
     this._directCanvasInput = Boolean(enabled);
   }

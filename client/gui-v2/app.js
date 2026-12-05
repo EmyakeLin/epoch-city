@@ -801,13 +801,21 @@
         else if (typeof opts.onCancelMoveMode === 'function') opts.onCancelMoveMode();
         return;
       }
-      if ((key === ' ' || key === 'enter') && state.activeOperation && state.activeOperation !== 'deploy' && state.moveStep === 1 && !state.activeOverlay) {
+      if (key === 'enter' && state.activeOperation && state.activeOperation !== 'deploy' && state.moveStep === 1 && !state.activeOverlay) {
         evt.preventDefault();
         if (state.liveMode && typeof opts.onConfirmOpSelection === 'function') {
           opts.onConfirmOpSelection();
         } else {
           handleHitClick(null);
         }
+        return;
+      }
+      if (opts.externalHotkeys) {
+        return;
+      }
+      if (key === ' ' && state.activeOperation && state.activeOperation !== 'deploy' && state.moveStep === 1 && !state.activeOverlay) {
+        evt.preventDefault();
+        handleHitClick(null);
         return;
       }
       if (key === 'q' || key === 'e') {
@@ -1161,6 +1169,43 @@
         }
       },
       getHoveredCombatAgentId: () => state.hoveredCombatAgentId,
+      isModalOpen: () => Boolean(state.activeOverlay || (state.matchState && state.matchState.status === 'victory')),
+      setSelectedBuildingFloor: (buildingId, floorIndex) => {
+        if (buildingId) state.selectedBuildingId = buildingId;
+        state.selectedFloorIndex = typeof floorIndex === 'number' ? floorIndex : -1;
+      },
+      openBuildingFacility: (buildingId) => {
+        if (state.activeOverlay === 'facility') {
+          state.activeOverlay = null;
+          return { ok: true, opened: false, building: null };
+        }
+        const b = (state.mapBuildings || []).find((x) => x.id === buildingId);
+        if (!b || (b.kind !== 'blackmarket' && b.kind !== 'workshop' && b.kind !== 'shop' && b.kind !== 'training')) {
+          return { ok: false, opened: false, building: b || null };
+        }
+        state.selectedBuildingId = b.id;
+        state.activeFacilityId = b.kind;
+        state.activeOverlay = 'facility';
+        state.commandPopoverOpen = false;
+        state.activeOperation = null;
+        state.deployingAgentId = null;
+        state.moveStep = 0;
+        return { ok: true, opened: true, building: b };
+      },
+      getActiveZone: () => state.zones[state.activeZoneIndex] || state.zones[0] || null,
+      setActiveZoneById: (zoneId, tactic) => {
+        const idx = state.zones.findIndex((z) => z.id === zoneId);
+        if (idx >= 0) {
+          selectZoneIndex(idx, false);
+          if (tactic) state.zones[idx].tactic = tactic;
+          return state.zones[idx];
+        }
+        if (tactic && state.zones[state.activeZoneIndex]) {
+          state.zones[state.activeZoneIndex].tactic = tactic;
+          return state.zones[state.activeZoneIndex];
+        }
+        return null;
+      },
       hitTest: (x, y) => L.hitTest(currentLayout, x, y),
       destroy: () => cancelAnimationFrame(rafId),
     };

@@ -141,11 +141,101 @@ function bootstrap() {
   let hovered3DAgentId = null;
   let hovered3DBuildingId = null;
   let selectedFocusAgentId = null;
+  let stickyCombatPodAgentId = null;
+  let stickyCombatPodUntilMs = 0;
+  let consumedSkillPodDown = false;
+  let heldOpKey = null; // { key, opId, downAtMs, wasAlreadyActive }
+  const spaceAnchor = {
+    down: false,
+    downAtMs: 0,
+    tracking: false,
+    mode: null,       // 'agent' | 'zone' | 'squad'
+    agentId: null,
+    zoneId: null,
+    label: '',
+  };
   const recentDropClaimAt = new Map();
 
-  function syncOverlayFocus() {
-    overlay.setFocusContext({
+  const HOLD_INSTANT_CAST_MS = 240;
+  const SPACE_HOLD_TRACK_MS = 220;
+
+  function resolveCombatSkillTargetAgentId() {
+    const isMyCombatant = (id) => {
+      if (!id) return false;
+      const ag = agentsById.get(id);
+      return Boolean(ag && (ag.factionId || ag.team) === myFactionId && ag.alive && !ag.retreated && ag.inCombat);
+    };
+    const hudCombatId = gui?.getHoveredCombatAgentId?.();
+    if (isMyCombatant(hudCombatId)) return hudCombatId;
+    if (isMyCombatant(hovered3DAgentId)) return hovered3DAgentId;
+    if (performance.now() <= stickyCombatPodUntilMs && isMyCombatant(stickyCombatPodAgentId)) {
+      return stickyCombatPodAgentId;
+    }
+    if (isMyCombatant(selectedFocusAgentId)) return selectedFocusAgentId;
+    return null;
+  }
+
+  function computeMySquadCentroid() {
+    const list = Array.isArray(latestSnapshot?.agents) ? latestSnapshot.agents : [];
+    const mine = list.filter((a) => (a.factionId || a.team) === myFactionId && a.alive && !a.retreated);
+    if (mine.length > 0) {
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      for (const a of mine) {
+        const entry = world.agents?.get(a.id);
+        sx += entry ? entry.currentPos.x : (a.x ?? 0);
+        sy += entry ? entry.currentPos.y : (a.y ?? 0.28);
+        sz += entry ? entry.currentPos.z : (a.z ?? 0);
+      }
+      return { x: sx / mine.length, y: sy / mine.length, z: sz / mine.length };
+    }
+    const preset = FACTION_PRESETS.find((f) => f.id === myFactionId);
+    if (preset) return { x: preset.spawnX * 0.65, y: 0.28, z: preset.spawnZ * 0.65 };
+    return { x: 0, y: 0.28, z: 0 };
+  }
+
+  function findAnchorEngagementZone() {
+    const serverZones = Array.isArray(latestSnapshot?.zones) ? latestSnapshot.zones : [];
+    if (serverZones.length === 0) return gui?.getActiveZone?.() || null;
+
+    // 1. Prefer engagement zone of hovered/focused combatant
+    const focusAgId = hoveredCardAnchor?.agentId || hovered3DAgentId || selectedFocusAgentId;
+    const focusAg = focusAgId ? agentsById.get(focusAgId) : null;
+    if (focusAg && focusAg.zoneId) {
+      const match = serverZones.find((z) => z.id === focusAg.zoneId);
+      if (match) return match;
+    }
+
+    // 2. Next prefer engagement zone closest to mouse cursor's 3D world anchor
+    const anchorPt = world.screenToGround(lastPointerClient.x, lastPointerClient.y, { groundPlaneOnly: true });
+    let bestZone = null;
+    let bestDist = Infinity;
+    for (const z of serverZones) {
+      if (typeof z.x !== 'number' || typeof z.z !== 'number') continue;
+      const d = Math.hypot((anchorPt?.x ?? 0) - z.x, (anchorPt?.z ?? 0) - z.z);
+      const reach = Math.max(24, (Number(z.radius) || 14) + 12);
+      if (d <= reach && d < bestDist) {
+        bestDist = d;
+        bestZone = z;
+      }
+    }
+    if (bestZone) return bestZone;
+
+    // 3. Fallback to currently active zone in HUD
+    const activeHudZone = gui?.getActiveZone?.();
+    if (activeHudZone) {
+      const exact = serverZones.find((z) => z.id === activeHudZone.id);
+      if (exact) return exact;
+    }
+    return serverZones[0];
+  }
+
+  function syncOverlayFocus(anchorTrackingOverride = undefined) {
+    const combatActionAgentId = resolveCombatSkillTargetAgentId();
+    const ctx = {
       hoveredAgentId: hoveredCardAnchor?.agentId || hovered3DAgentId || null,
+      combatActionAgentId,
       selectedAgentIds: activeOpType && activeOpType !== 'deploy'
         ? selectedNonCombatIds
         : (selectedFocusAgentId ? [selectedFocusAgentId] : []),
@@ -154,7 +244,11 @@ function bootstrap() {
       activeOpType,
       opStep,
       hoveredCardAnchor,
-    });
+    };
+    if (anchorTrackingOverride !== undefined) {
+      ctx.anchorTracking = anchorTrackingOverride;
+    }
+    overlay.setFocusContext(ctx);
   }
 
   function getMyNonCombatOnFieldAgents() {
@@ -375,6 +469,7 @@ function bootstrap() {
       return;
     }
     gui.flashSkill(agentId, slotIndex);
+    overlay.flashWorldSkill(agentId, slotIndex);
     net.useSlot(agentId, slotIndex);
     audio.playSkillCast(slotIndex);
   }
@@ -435,6 +530,7 @@ function bootstrap() {
   function handleStagePointer(type, e) {
     if (type === 'pointermove') {
       lastPointerClient = { x: e.clientX, y: e.clientY };
+      overlay.setPointerScreenPos(e.clientX, e.clientY);
 
       // Check press-drag guard-location placement when starting guard LMB press with captured agents!
       if (activeOpType === 'guard' && opStep === 1 && leftDownPos && guardDragSnapshotIds.length > 0) {
@@ -476,13 +572,29 @@ function bootstrap() {
         gui.setExternalHoveredAgent(null);
         syncOverlayFocus();
       } else {
-        // Throttled 3D world hover reticle & building perimeter outline (max 25Hz for zero overhead!)
+        // Check sticky 3D floating Q/E combat skill pod first so hovering directly onto buttons stays rock-steady!
         const nowMs = performance.now();
-        if (nowMs - lastHoverPickMs >= 40) {
+        const podHit = overlay.hitTestSkillPod(e.clientX, e.clientY);
+        if (podHit) {
+          stickyCombatPodAgentId = podHit.agentId;
+          stickyCombatPodUntilMs = nowMs + 260;
+          hovered3DAgentId = podHit.agentId;
+          hovered3DBuildingId = null;
+          world.setHoveredAgent(podHit.agentId);
+          world.setHoveredBuilding(null);
+          gui.setExternalHoveredAgent(podHit.agentId);
+          syncOverlayFocus();
+        } else if (nowMs - lastHoverPickMs >= 40) {
+          // Throttled 3D world hover reticle & building perimeter outline (max 25Hz for zero overhead!)
           lastHoverPickMs = nowMs;
           const picked = world.pickAgentAtScreen(e.clientX, e.clientY);
           if (picked) {
             hovered3DAgentId = picked.agentId;
+            const ag = agentsById.get(picked.agentId);
+            if (ag && (ag.factionId || ag.team) === myFactionId && ag.inCombat && !ag.retreated) {
+              stickyCombatPodAgentId = picked.agentId;
+              stickyCombatPodUntilMs = nowMs + 260;
+            }
             hovered3DBuildingId = null;
             world.setHoveredAgent(picked.agentId);
             world.setHoveredBuilding(null);
@@ -503,6 +615,16 @@ function bootstrap() {
     }
 
     if (type === 'pointerdown') {
+      overlay.setPointerScreenPos(e.clientX, e.clientY);
+      if (e.button === 0 && !activeOpType) {
+        const podHit = overlay.hitTestSkillPod(e.clientX, e.clientY);
+        if (podHit && podHit.kind === 'skill') {
+          consumedSkillPodDown = true;
+          triggerUseSlot(podHit.agentId, podHit.slotIndex);
+          return;
+        }
+      }
+      consumedSkillPodDown = false;
       if (e.button === 0) leftDownPos = { x: e.clientX, y: e.clientY };
       if (e.button === 2) rightDownPos = { x: e.clientX, y: e.clientY };
 
@@ -522,6 +644,10 @@ function bootstrap() {
     }
 
     if (type === 'pointerup') {
+      if (consumedSkillPodDown && e.button === 0) {
+        consumedSkillPodDown = false;
+        return;
+      }
       if (e.button === 2 && rightDownPos) {
         const moved = Math.hypot(e.clientX - rightDownPos.x, e.clientY - rightDownPos.y);
         rightDownPos = null;
@@ -531,7 +657,28 @@ function bootstrap() {
             cancelOpMode();
             audio.playClick();
           } else {
-            tryCollectDropAt(world.screenToGround(e.clientX, e.clientY));
+            const gHit = world.screenToGround(e.clientX, e.clientY);
+            if (!tryCollectDropAt(gHit)) {
+              // Cursor-Anchor One-Tap Right-Click Dispatch for currently selected non-combat agent!
+              const selAg = selectedFocusAgentId ? agentsById.get(selectedFocusAgentId) : null;
+              if (myFactionId && selAg && (selAg.factionId || selAg.team) === myFactionId && selAg.alive && !selAg.retreated && !selAg.inCombat) {
+                const target = {
+                  x: gHit.x,
+                  y: gHit.y,
+                  z: gHit.z,
+                  buildingId: gHit.buildingId || null,
+                  floorIndex: gHit.floorIndex ?? null,
+                };
+                net.castOperation('move', [selAg.id], target);
+                world.setMoveMarker(selAg.id, target);
+                world.spawnOperationConfirmBurst('move', [selAg.id], target);
+                audio.playOrderConfirm();
+                const b = target.buildingId ? latestSnapshot?.buildings?.find((x) => x.id === target.buildingId) : null;
+                if (b && b.capturable && b.ownerFactionId !== myFactionId && target.floorIndex == null) {
+                  gui.showToast(`${selAg.name} 前往 ${b.name} ${(b.controlFloorIndex ?? 0) + 1}F 占领`, 'safe');
+                }
+              }
+            }
           }
         }
         return;
@@ -638,6 +785,32 @@ function bootstrap() {
       return;
     }
     if (type === 'wheel') {
+      // Alt + Wheel over any 3D building steps its cutaway floor right at the visual anchor!
+      if (e.altKey && !activeOpType) {
+        const gHit = world.screenToGround(e.clientX, e.clientY);
+        const bid = gHit?.buildingId || hovered3DBuildingId;
+        if (bid) {
+          const b = latestSnapshot?.buildings?.find((x) => x.id === bid);
+          const floors = Math.max(1, Number(b?.floors) || 3);
+          const cut = world.getCutawayState();
+          const curFloor = (cut.enabled && cut.buildingId === bid && typeof cut.floorIndex === 'number')
+            ? cut.floorIndex
+            : -1;
+          const stepDir = e.deltaY < 0 ? 1 : -1;
+          const nextFloor = Math.max(-1, Math.min(floors - 1, curFloor + stepDir));
+          if (nextFloor !== curFloor) {
+            world.setBuildingCutawayFloor(bid, nextFloor);
+            gui.setSelectedBuildingFloor(bid, nextFloor);
+            syncOverlayFocus();
+            audio.playClick();
+            gui.showToast(
+              nextFloor < 0 ? `${b ? b.name : '楼宇'} · 恢复整楼外观` : `${b ? b.name : '楼宇'} · 剖切 ${nextFloor + 1}F`,
+              'info',
+            );
+          }
+          return;
+        }
+      }
       world.handleWheel(e);
       return;
     }
@@ -649,6 +822,11 @@ function bootstrap() {
       world.handleContextMenu(e);
     }
   }
+
+  world.setOnBuildingCutaway((buildingId, floorIndex) => {
+    gui.setSelectedBuildingFloor(buildingId || gui?.state?.selectedBuildingId, typeof floorIndex === 'number' ? floorIndex : -1);
+    syncOverlayFocus();
+  });
 
   world.setOnAgentClick((agentId) => {
     const ag = agentsById.get(agentId);
@@ -713,6 +891,7 @@ function bootstrap() {
       world.syncSnapshot(snapshot, events);
       overlay.syncSnapshot(snapshot, events);
       gui.syncFromServer(snapshot, { myFactionId, connected });
+      syncOverlayFocus();
       autoClaimNearbyDrops(snapshot);
 
       if (activeOpType && activeOpType !== 'deploy' && opStep === 1) {
@@ -752,9 +931,14 @@ function bootstrap() {
   const gui = window.EpochGUI.mount(guiCanvas, {
     transparent: true,
     liveMode: true,
+    externalHotkeys: true,
     rosterOpen: true,
     onStagePointer: handleStagePointer,
-    getStageCursor: () => world.getCursorStyle(),
+    getStageCursor: () => {
+      const podHit = overlay.hitTestSkillPod(lastPointerClient.x, lastPointerClient.y);
+      if (podHit && podHit.kind === 'skill') return 'pointer';
+      return world.getCursorStyle();
+    },
     onCastSkill: (agentId, slotIdx) => triggerUseSlot(agentId, slotIdx),
     onSelectAgent: (agentId) => focusAgent(agentId),
     onHoverAgent: (agentId, anchorInfo) => {
@@ -899,6 +1083,188 @@ function bootstrap() {
     },
   });
 
+  // =========================================================================
+  // REAL-TIME CURSOR-AS-ANCHOR + LEFT-HAND EXECUTOR HOTKEY ENGINE (ZERO PAUSE!)
+  // =========================================================================
+  const OP_KEY_MAP = { '1': 'move', '2': 'prepare', '3': 'guard', '4': 'retreat' };
+  const TACTIC_KEY_MAP = {
+    z: { mode: 'press', label: '强压', colorHex: 0xe63229 },
+    x: { mode: 'hold', label: '持衡', colorHex: 0x1463f3 },
+    c: { mode: 'disengage', label: '撤离', colorHex: 0x00a372 },
+  };
+
+  function isTypingTarget(evt) {
+    const tag = evt.target && evt.target.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(evt.target && evt.target.isContentEditable);
+  }
+
+  window.addEventListener('keydown', (evt) => {
+    if (isTypingTarget(evt)) return;
+    const key = evt.key.toLowerCase();
+
+    // F: Anchor Building Facility toggle (works even when facility drawer is open so F closes it!)
+    if (key === 'f' && !evt.repeat) {
+      if (gui.state.activeOverlay === 'facility') {
+        gui.openBuildingFacility(null);
+        audio.playClick();
+        return;
+      }
+      if (gui.isModalOpen()) return;
+      const gHit = world.screenToGround(lastPointerClient.x, lastPointerClient.y);
+      const bid = hovered3DBuildingId || gHit?.buildingId || gui.state.selectedBuildingId;
+      const res = gui.openBuildingFacility(bid);
+      if (res.ok) {
+        cancelOpMode();
+        audio.playClick();
+      } else {
+        gui.showToast('将光标移至黑市 / 工坊 / 商店 / 训练场楼宇按 F 进入', 'info');
+      }
+      return;
+    }
+
+    if (gui.isModalOpen()) return;
+
+    // Space: Anchor Center (Tap -> Snap to Squad Centroid) / Hold -> Smooth Live Anchor Tracking (ZERO PAUSE!)
+    if (evt.code === 'Space') {
+      evt.preventDefault();
+      if (evt.repeat || spaceAnchor.down) return;
+      const anchorAgId = hoveredCardAnchor?.agentId || hovered3DAgentId || selectedFocusAgentId || null;
+      const anchorAg = anchorAgId ? agentsById.get(anchorAgId) : null;
+      const validAg = Boolean(anchorAg && anchorAg.alive && !anchorAg.retreated);
+      const anchorZone = !validAg ? findAnchorEngagementZone() : null;
+
+      spaceAnchor.down = true;
+      spaceAnchor.downAtMs = performance.now();
+      spaceAnchor.tracking = false;
+      if (validAg) {
+        spaceAnchor.mode = 'agent';
+        spaceAnchor.agentId = anchorAg.id;
+        spaceAnchor.zoneId = null;
+        spaceAnchor.label = `锚定追踪 · ${anchorAg.name}`;
+      } else if (anchorZone && anchorZone.id && anchorZone.id !== '__global__') {
+        spaceAnchor.mode = 'zone';
+        spaceAnchor.agentId = null;
+        spaceAnchor.zoneId = anchorZone.id;
+        spaceAnchor.label = `锚定追踪 · ${anchorZone.code || ''} ${anchorZone.label || anchorZone.name || '交战区'}`.trim();
+      } else {
+        spaceAnchor.mode = 'squad';
+        spaceAnchor.agentId = null;
+        spaceAnchor.zoneId = null;
+        spaceAnchor.label = '锚定追踪 · 己方主力';
+      }
+      return;
+    }
+
+    // Q / E: Instant skill trigger for hovered 3D combatant, selected combatant, or hovered 5x3 Combat Matrix tile
+    if ((key === 'q' || key === 'e') && !evt.repeat) {
+      const combatAgId = resolveCombatSkillTargetAgentId();
+      if (combatAgId) {
+        triggerUseSlot(combatAgId, key === 'q' ? 0 : 1);
+      }
+      return;
+    }
+
+    // Z / X / C: Instant Anchor Engagement-Zone Tactic (强压 / 持衡 / 撤离)
+    if (TACTIC_KEY_MAP[key] && !evt.repeat) {
+      if (!myFactionId) {
+        gui.showToast('请先点击左上角接管阵营', 'warn');
+        audio.playError();
+        return;
+      }
+      const tm = TACTIC_KEY_MAP[key];
+      const zone = findAnchorEngagementZone();
+      if (zone && zone.id && zone.id !== '__global__') {
+        net.setZoneTactic(zone.id, tm.mode);
+        gui.setActiveZoneById(zone.id, tm.mode);
+        if (typeof zone.x === 'number' && typeof zone.z === 'number') {
+          world.spawnShockwave({ x: zone.x, y: 0.32, z: zone.z, colorHex: tm.colorHex, startR: 1.4, endR: 9.5, duration: 0.45 });
+        }
+        const zName = (zone.label || zone.name || '交战区').replace(/交战区$/, '');
+        gui.showToast(`${zone.code || '战区'} ${zName} → ${tm.label}`, 'info');
+      } else {
+        net.setTactic(myFactionId, tm.mode);
+        gui.setActiveZoneById('__global__', tm.mode);
+        gui.showToast(`全局交锋姿态 → ${tm.label}`, 'info');
+      }
+      audio.playClick();
+      return;
+    }
+
+    // R: Attach next ready off-field agent straight onto mouse anchor for 1-click manual deployment!
+    if (key === 'r' && !evt.repeat) {
+      if (activeOpType === 'deploy') {
+        cancelOpMode();
+        audio.playClick();
+        return;
+      }
+      if (!myFactionId) return;
+      const readyAg = (latestSnapshot?.agents || []).find(
+        (a) => (a.factionId || a.team) === myFactionId && a.retreated && a.redeployReady,
+      );
+      if (readyAg) {
+        startDeployMode(readyAg.id);
+        gui.showToast(`部署就绪 · ${readyAg.name} · 点击地图落点`, 'safe');
+      } else {
+        gui.showToast('当前暂无整备就绪的场下代理人', 'info');
+      }
+      return;
+    }
+
+    // 1 / 2 / 3 / 4: Smart Dual-Mode (Tap -> Toggle Radial Anchor Aura; Hold >=240ms -> Release to Cast/Lock!)
+    if (OP_KEY_MAP[key] && !evt.repeat) {
+      const opId = OP_KEY_MAP[key];
+      const wasAlreadyActive = activeOpType === opId && opStep === 1;
+      heldOpKey = { key, opId, downAtMs: performance.now(), wasAlreadyActive };
+      if (!wasAlreadyActive) {
+        startOpMode(opId);
+      }
+    }
+  });
+
+  window.addEventListener('keyup', (evt) => {
+    const key = evt.key.toLowerCase();
+
+    if (evt.code === 'Space' && spaceAnchor.down) {
+      const heldMs = performance.now() - spaceAnchor.downAtMs;
+      const wasTracking = spaceAnchor.tracking;
+      spaceAnchor.down = false;
+      spaceAnchor.tracking = false;
+      syncOverlayFocus(null);
+      if (!wasTracking && heldMs < SPACE_HOLD_TRACK_MS) {
+        const c = computeMySquadCentroid();
+        world.focusWorld(c.x, c.y, c.z);
+        audio.playClick();
+      }
+      return;
+    }
+
+    if (heldOpKey && heldOpKey.key === key) {
+      const { opId, downAtMs, wasAlreadyActive } = heldOpKey;
+      heldOpKey = null;
+      const heldMs = performance.now() - downAtMs;
+      if (wasAlreadyActive && heldMs < HOLD_INSTANT_CAST_MS) {
+        cancelOpMode();
+        audio.playClick();
+      } else if (heldMs >= HOLD_INSTANT_CAST_MS && activeOpType === opId && opStep === 1) {
+        updateOpSelectionFromCursor();
+        if (selectedNonCombatIds.length > 0) {
+          confirmOpSelection();
+        } else {
+          cancelOpMode();
+        }
+      }
+    }
+  });
+
+  window.addEventListener('blur', () => {
+    heldOpKey = null;
+    if (spaceAnchor.down) {
+      spaceAnchor.down = false;
+      spaceAnchor.tracking = false;
+      syncOverlayFocus(null);
+    }
+  });
+
   function handleResize() {
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
@@ -912,6 +1278,35 @@ function bootstrap() {
   function frame(now) {
     const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
     lastTime = now;
+
+    // Continuous smooth anchor tracking while Space is held (>= 220ms)
+    if (spaceAnchor.down && now - spaceAnchor.downAtMs >= SPACE_HOLD_TRACK_MS) {
+      spaceAnchor.tracking = true;
+      let trackPt = null;
+      if (spaceAnchor.mode === 'agent' && spaceAnchor.agentId) {
+        const entry = world.agents?.get(spaceAnchor.agentId);
+        const ag = agentsById.get(spaceAnchor.agentId);
+        if (entry && !entry.retreated) {
+          trackPt = { x: entry.currentPos.x, y: entry.currentPos.y, z: entry.currentPos.z };
+        } else if (ag && ag.alive && !ag.retreated) {
+          trackPt = { x: ag.x ?? 0, y: ag.y ?? 0.28, z: ag.z ?? 0 };
+        }
+      } else if (spaceAnchor.mode === 'zone' && spaceAnchor.zoneId) {
+        const z = (latestSnapshot?.zones || []).find((x) => x.id === spaceAnchor.zoneId);
+        if (z) trackPt = { x: z.x ?? 0, y: 0.28, z: z.z ?? 0 };
+      }
+      if (!trackPt) {
+        trackPt = computeMySquadCentroid();
+      }
+      world.trackWorldPos(trackPt.x, trackPt.y, trackPt.z);
+      syncOverlayFocus({
+        active: true,
+        mode: spaceAnchor.mode,
+        label: spaceAnchor.label,
+        worldPos: [trackPt.x, trackPt.y + 0.9, trackPt.z],
+      });
+    }
+
     // 3-Step Frame-Locked Render Pipeline:
     // 1. Advance ClashOverlay beat clock -> 2. Sync & render 3D characters -> 3. Draw 3D-projected dice & HUD
     overlay.step(dt);

@@ -1278,14 +1278,19 @@ export class ClashOverlay {
     this.myFactionId = options.myFactionId || 'f1';
     this._emblemByAgentId = new Map();
     this._squadIdxByAgentId = new Map();
+    this._activeSkillPod = null;
+    this._worldSkillFlash = new Map(); // `${agentId}:${slotIndex}` -> flashT (0..1)
+    this._pointerScreen = { x: -9999, y: -9999 };
     this.focus = {
       hoveredAgentId: null,
+      combatActionAgentId: null,
       selectedAgentIds: new Set(),
       hoveredBuildingId: null,
       selectedBuildingId: null,
       activeOpType: null,
       opStep: 0,
       hoveredCardAnchor: null,
+      anchorTracking: null,
     };
 
     this.resize(this.width, this.height);
@@ -1318,6 +1323,7 @@ export class ClashOverlay {
   setFocusContext(ctx = {}) {
     if (!ctx || typeof ctx !== 'object') return;
     if ('hoveredAgentId' in ctx) this.focus.hoveredAgentId = ctx.hoveredAgentId || null;
+    if ('combatActionAgentId' in ctx) this.focus.combatActionAgentId = ctx.combatActionAgentId || null;
     if ('selectedAgentIds' in ctx) {
       this.focus.selectedAgentIds = new Set(Array.isArray(ctx.selectedAgentIds) ? ctx.selectedAgentIds : []);
     }
@@ -1326,6 +1332,34 @@ export class ClashOverlay {
     if ('activeOpType' in ctx) this.focus.activeOpType = ctx.activeOpType || null;
     if ('opStep' in ctx) this.focus.opStep = Number(ctx.opStep) || 0;
     if ('hoveredCardAnchor' in ctx) this.focus.hoveredCardAnchor = ctx.hoveredCardAnchor || null;
+    if ('anchorTracking' in ctx) this.focus.anchorTracking = ctx.anchorTracking || null;
+  }
+
+  setPointerScreenPos(x, y) {
+    this._pointerScreen.x = Number.isFinite(x) ? x : -9999;
+    this._pointerScreen.y = Number.isFinite(y) ? y : -9999;
+  }
+
+  flashWorldSkill(agentId, slotIndex) {
+    if (agentId == null) return;
+    this._worldSkillFlash.set(`${agentId}:${slotIndex === 1 ? 1 : 0}`, 1.0);
+  }
+
+  hitTestSkillPod(sx, sy) {
+    const pod = this._activeSkillPod;
+    if (!pod) return null;
+    for (let i = 0; i < pod.slots.length; i++) {
+      const s = pod.slots[i];
+      const r = s.rect;
+      if (sx >= r.x && sx <= r.x + r.w && sy >= r.y && sy <= r.y + r.h) {
+        return { kind: 'skill', agentId: pod.agentId, slotIndex: s.slotIndex };
+      }
+    }
+    const b = pod.keepOpenBounds;
+    if (b && sx >= b.x && sx <= b.x + b.w && sy >= b.y && sy <= b.y + b.h) {
+      return { kind: 'pod', agentId: pod.agentId };
+    }
+    return null;
   }
 
   _isMyFaction(agent) {
@@ -1376,6 +1410,11 @@ export class ClashOverlay {
         moving: Boolean(a.moveTarget || a.animState === 'move'),
         buildingId: a.buildingId || null,
         floorIndex: typeof a.floorIndex === 'number' ? a.floorIndex : 0,
+        hand: Array.isArray(a.hand) ? a.hand.map((h) => ({ ...h })) : null,
+        pureEnergy: Number(a.pureEnergy ?? 0),
+        maxPureEnergy: Math.max(1, Number(a.maxPureEnergy ?? 100)),
+        ammo: Number(a.ammo ?? 0),
+        maxAmmo: Number(a.maxAmmo ?? 0),
         hitFlash: 0,
         statuses: a.statuses ? { ...a.statuses } : {},
         tremorStacks: a.tremorStacks ?? a.statuses?.tremor ?? 0,
@@ -1423,6 +1462,11 @@ export class ClashOverlay {
       st.moving = Boolean(a.moveTarget || a.animState === 'move');
       st.buildingId = a.buildingId || null;
       st.floorIndex = typeof a.floorIndex === 'number' ? a.floorIndex : 0;
+      if (Array.isArray(a.hand)) st.hand = a.hand.map((h) => ({ ...h }));
+      if (a.pureEnergy !== undefined) st.pureEnergy = Number(a.pureEnergy);
+      if (a.maxPureEnergy !== undefined) st.maxPureEnergy = Math.max(1, Number(a.maxPureEnergy));
+      if (a.ammo !== undefined) st.ammo = Number(a.ammo);
+      if (a.maxAmmo !== undefined) st.maxAmmo = Number(a.maxAmmo);
       if (a.statuses) st.statuses = { ...a.statuses };
       st.tremorStacks = a.tremorStacks ?? a.statuses?.tremor ?? st.tremorStacks;
     }
@@ -2657,6 +2701,19 @@ export class ClashOverlay {
 
     // 6. Draw Active HUD Card <-> 3D Agent Glowing Connector Tether
     this._drawCardToAgentTether(ctx, vp, view, width, height, projCtx);
+
+    // 7. Draw 3D Clickable Side Q/E Skill Pod beside focused friendly in-combat agent
+    this._drawWorldCombatSkillPod(ctx, vp, view, width, height, projCtx);
+
+    // 8. Draw Space-Hold Anchor Lock Tracking Indicator
+    this._drawAnchorTrackingHud(ctx, vp, view, width, height, projCtx);
+
+    // Decay world Q/E flash timers
+    for (const [k, v] of this._worldSkillFlash) {
+      const next = v - 0.06;
+      if (next <= 0) this._worldSkillFlash.delete(k);
+      else this._worldSkillFlash.set(k, next);
+    }
 
     ctx.restore();
     this._steppedThisFrame = false;
@@ -4477,6 +4534,19 @@ export class ClashOverlay {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(actionMsg, cx, ay + ah * 0.5 + 0.5);
+      } else if (isHovered && !this.focus.activeOpType) {
+        const hasFacility = Boolean(facTag && b.facilityKind !== 'clinic');
+        const hintMsg = hasFacility ? `[F] 进入${facTag}  ·  Alt+滚轮 剖切` : 'Alt+滚轮 剖切  ·  双击展开';
+        ctx.font = '700 9.5px "PingFang SC", "Microsoft YaHei", sans-serif';
+        const hw = ctx.measureText(hintMsg).width + 14;
+        const hh = 17;
+        const hx = Math.round(cx - hw * 0.5);
+        const hy = cardY - hh - 4;
+        this._drawChamferedBox(ctx, hx, hy, hw, hh, 3, 'rgba(18, 21, 27, 0.90)', '#38bdf8', 1.1);
+        ctx.fillStyle = '#E2E8F0';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(hintMsg, cx, hy + hh * 0.5 + 0.5);
       }
       ctx.restore();
     }
@@ -4772,6 +4842,196 @@ export class ClashOverlay {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(lbl, ex, ey + 0.5);
+    }
+    ctx.restore();
+  }
+
+  /**
+   * 3D Clickable Side Q/E Skill Pod floating directly beside a hovered or selected friendly in-combat agent.
+   * Lets players trigger Q/E via keyboard OR direct cursor click right in the 3D battlefield!
+   */
+  _drawWorldCombatSkillPod(ctx, vp, view, width, height) {
+    this._activeSkillPod = null;
+    if (this.focus.activeOpType) return;
+
+    let targetId = this.focus.combatActionAgentId || this.focus.hoveredAgentId || null;
+    let agent = targetId ? this.agents.get(targetId) : null;
+    if (!agent || agent.retreated || !agent.inCombat || !this._isMyFaction(agent)) {
+      agent = null;
+      if (this.focus.selectedAgentIds && this.focus.selectedAgentIds.size === 1) {
+        const [onlyId] = this.focus.selectedAgentIds;
+        const cand = this.agents.get(onlyId);
+        if (cand && !cand.retreated && cand.inCombat && this._isMyFaction(cand)) {
+          agent = cand;
+        }
+      }
+    }
+    if (!agent) return;
+
+    const torsoPos = [agent.pos[0], agent.pos[1] + 0.98, agent.pos[2]];
+    const p = projectWorldPoint(torsoPos, vp, view, width, height);
+    if (!p.visible || p.sx < 24 || p.sx > width - 24 || p.sy < 48 || p.sy > height - 48) return;
+
+    const btnW = 58;
+    const btnH = 44;
+    const gap = 6;
+    const podW = btnW * 2 + gap;
+    const podH = btnH;
+
+    // Place cleanly to the side away from active opponent so it never occludes clash arcs/opponent
+    let placeLeft = false;
+    if (agent.targetAgentId) {
+      const foe = this.agents.get(agent.targetAgentId);
+      if (foe && !foe.retreated) {
+        const fp = projectWorldPoint([foe.pos[0], foe.pos[1] + 0.98, foe.pos[2]], vp, view, width, height);
+        if (fp.visible && fp.sx > p.sx) placeLeft = true;
+      }
+    }
+    if (!placeLeft && p.sx + 38 + podW > width - 22) placeLeft = true;
+    if (placeLeft && p.sx - 38 - podW < 22) placeLeft = false;
+
+    const podX = Math.round(placeLeft ? (p.sx - 36 - podW) : (p.sx + 36));
+    const podY = Math.round(Math.max(52, Math.min(height - 230, p.sy - podH * 0.5)));
+
+    const hand = Array.isArray(agent.hand) ? agent.hand : [];
+    const ARCH_ICONS = {
+      katana_duelist: { special: 1, tactical: 2, finisher: 3 },
+      sniper_owl: { special: 4, tactical: 5, finisher: 6 },
+      halberd_bastion: { special: 7, tactical: 8, finisher: 3 },
+      carbine_raider: { special: 5, tactical: 4, finisher: 6 },
+      twinblade_phantom: { special: 2, tactical: 1, finisher: 8 },
+    };
+    const iconTbl = ARCH_ICONS[agent.archetypeId] || ARCH_ICONS.katana_duelist;
+    const guiDrawSkill = typeof window !== 'undefined' && window.EpochGUI?.RENDER?.drawSkillIcon;
+
+    const slotsMeta = [
+      { slotIndex: 0, key: 'Q', x: podX, sk: hand[0] || null },
+      { slotIndex: 1, key: 'E', x: podX + btnW + gap, sk: hand[1] || null },
+    ];
+
+    // Record hitboxes + generous bridge box connecting character torso to pod so cursor travel never flickers!
+    const bridgeLeft = Math.min(p.sx - 24, podX - 8);
+    const bridgeRight = Math.max(p.sx + 24, podX + podW + 8);
+    const bridgeTop = Math.min(p.sy - 28, podY - 8);
+    const bridgeBot = Math.max(p.sy + 28, podY + podH + 8);
+    this._activeSkillPod = {
+      agentId: agent.id,
+      bounds: { x: podX, y: podY, w: podW, h: podH },
+      keepOpenBounds: { x: bridgeLeft, y: bridgeTop, w: bridgeRight - bridgeLeft, h: bridgeBot - bridgeTop },
+      slots: slotsMeta.map((m) => ({
+        slotIndex: m.slotIndex,
+        rect: { x: m.x, y: podY, w: btnW, h: btnH },
+      })),
+    };
+
+    ctx.save();
+    // Crisp leader tick linking pod cleanly to agent torso
+    const anchorEdgeX = placeLeft ? (podX + podW) : podX;
+    ctx.strokeStyle = 'rgba(255, 203, 71, 0.85)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(p.sx + (placeLeft ? -16 : 16), p.sy);
+    ctx.lineTo(anchorEdgeX, podY + podH * 0.5);
+    ctx.stroke();
+
+    for (const m of slotsMeta) {
+      const rx = m.x;
+      const ry = podY;
+      const sk = m.sk;
+      const isRec = Boolean(agent.staggered || sk?.isRecover || sk?.category === 'recover');
+      const tier = isRec ? 'recover' : (sk?.category || 'special');
+      const usable = isRec || !sk || sk.usable !== false;
+      const flashT = this._worldSkillFlash.get(`${agent.id}:${m.slotIndex}`) || 0;
+      const isBtnHover =
+        this._pointerScreen.x >= rx && this._pointerScreen.x <= rx + btnW &&
+        this._pointerScreen.y >= ry && this._pointerScreen.y <= ry + btnH;
+
+      let bg = '#161C26';
+      let rib = '#1463F3';
+      let fg = '#F5F2EB';
+      if (tier === 'recover') { bg = '#FDF0CF'; rib = '#F0A202'; fg = '#12151B'; }
+      else if (tier === 'tactical') { bg = '#241F16'; rib = '#F0A202'; fg = '#FFE8B0'; }
+      else if (tier === 'finisher') { bg = '#2D1418'; rib = '#E63229'; fg = '#FFFFFF'; }
+
+      if (flashT > 0.05) { bg = rib; fg = '#12151B'; }
+      const liftY = isBtnHover ? -2 : 0;
+
+      ctx.save();
+      ctx.globalAlpha = usable ? 0.96 : 0.56;
+      this._drawChamferedBox(
+        ctx, rx, ry + liftY, btnW, btnH, 5,
+        bg,
+        isBtnHover ? '#ffcb47' : rib,
+        isBtnHover ? 2.0 : 1.4,
+      );
+      // Top tier accent ribbon
+      ctx.fillStyle = rib;
+      ctx.fillRect(rx + 1.5, ry + liftY + 1.5, btnW - 8, 2.6);
+
+      // Top-left crisp Keycap badge [Q] / [E]
+      ctx.fillStyle = isBtnHover ? '#ffcb47' : '#F5F2EB';
+      ctx.fillRect(rx + 4, ry + liftY + 6, 14, 14);
+      ctx.font = '900 9.5px "Segoe UI", monospace';
+      ctx.fillStyle = '#12151B';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(m.key, rx + 11, ry + liftY + 13.5);
+
+      // Skill vector icon (top-right area)
+      const iconId = isRec ? 'recover' : (iconTbl[tier] || 1);
+      if (typeof guiDrawSkill === 'function') {
+        guiDrawSkill(ctx, iconId, rx + 30, ry + liftY + 6, 15, fg, '#E63229');
+      } else {
+        ctx.fillStyle = fg;
+        ctx.fillRect(rx + 33, ry + liftY + 9, 9, 9);
+      }
+
+      // Concise skill name on bottom strip
+      const skName = isRec ? '恢复平衡' : (sk?.name || (m.slotIndex === 0 ? '特攻' : '战技'));
+      ctx.font = '800 9.5px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = fg;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(skName.slice(0, 5), rx + btnW * 0.5, ry + liftY + 34);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Subtle Space-Hold Anchor Lock indicator (shows live tracked agent / engagement zone / squad centroid).
+   */
+  _drawAnchorTrackingHud(ctx, vp, view, width, height) {
+    const tr = this.focus.anchorTracking;
+    if (!tr || !tr.active) return;
+
+    ctx.save();
+    const lbl = tr.label || '锚点追踪';
+    ctx.font = '800 11px "PingFang SC", "Microsoft YaHei", sans-serif';
+    const tw = ctx.measureText(lbl).width + 30;
+    const th = 24;
+    const bx = Math.round((width - tw) * 0.5);
+    const by = 16;
+    this._drawChamferedBox(ctx, bx, by, tw, th, 5, 'rgba(18, 21, 27, 0.90)', '#38bdf8', 1.6);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(bx + 6, by + 6, 4, th - 12);
+    ctx.fillStyle = '#F5F2EB';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(lbl, bx + 16, by + th * 0.5 + 0.5);
+
+    if (Array.isArray(tr.worldPos)) {
+      const p = projectWorldPoint(tr.worldPos, vp, view, width, height);
+      if (p.visible && p.sx >= 12 && p.sx <= width - 12 && p.sy >= 12 && p.sy <= height - 12) {
+        const r = 28 + Math.sin(this._elapsed * 7) * 2.5;
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.88)';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
     }
     ctx.restore();
   }
