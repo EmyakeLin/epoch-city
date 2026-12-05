@@ -851,38 +851,64 @@ export class CharacterRig {
     if (typeof explicitPhase === 'number' && Number.isFinite(explicitPhase)) {
       this.statePhase = explicitPhase;
     } else {
-      // One-shot clash phases progress cleanly over ~0.35s–0.5s, looping states run continuously
+      // One-shot clash/recoil/retreat phases progress cleanly once and hold at peak/follow-through
+      // instead of snapping awkwardly back to frame 0!
+      const isOneShot =
+        this.state === 'clash_strike' ||
+        this.state === 'clash_parry' ||
+        this.state === 'clash_windup' ||
+        this.state === 'hit_recoil' ||
+        this.state === 'retreat';
       const speed =
         this.state === 'clash_strike' || this.state === 'clash_parry'
-          ? 2.6
+          ? 2.8
           : this.state === 'clash_windup' || this.state === 'hit_recoil'
-            ? 2.2
-            : 1.0;
+            ? 2.4
+            : this.state === 'retreat'
+              ? 1.5
+              : 1.0;
       this.statePhase += dt * speed;
+      if (isOneShot && this.statePhase > 0.999) {
+        this.statePhase = 0.999;
+      }
     }
 
     // 1. Solve simulated invisible Left & Right arms + weapon transforms
     const kin = this.solver.computeVirtualHands(this.state, this.statePhase, this.weaponType);
     this._lastKinematics = kin;
 
-    // 2. Apply torso pitch/yaw/roll/bob cleanly to bodyPivot
-    this.bodyPivot.position.y = kin.bodyTilt.bobY;
-    this.bodyPivot.rotation.set(kin.bodyTilt.pitch, kin.bodyTilt.yaw, kin.bodyTilt.roll);
+    // 2. Apply torso pitch/yaw/roll/bob & weapon transforms with smooth pose damping during live play
+    const useSmooth = explicitPhase === null && dt > 0 && this._hasPoseInit;
+    const blend = useSmooth ? 1 - Math.exp(-dt * 24) : 1;
+    this._hasPoseInit = true;
+
+    this.bodyPivot.position.y += (kin.bodyTilt.bobY - this.bodyPivot.position.y) * blend;
+    this.bodyPivot.rotation.x += (kin.bodyTilt.pitch - this.bodyPivot.rotation.x) * blend;
+    this.bodyPivot.rotation.y += (kin.bodyTilt.yaw - this.bodyPivot.rotation.y) * blend;
+    this.bodyPivot.rotation.z += (kin.bodyTilt.roll - this.bodyPivot.rotation.z) * blend;
 
     // Subtle expressive head counter-stabilization so eyes stay engaged with opponent!
     this.headGroup.rotation.set(
-      -kin.bodyTilt.pitch * 0.45,
-      -kin.bodyTilt.yaw * 0.55,
-      -kin.bodyTilt.roll * 0.5,
+      -this.bodyPivot.rotation.x * 0.45,
+      -this.bodyPivot.rotation.y * 0.55,
+      -this.bodyPivot.rotation.z * 0.5,
     );
 
     // 3. Apply virtual wrist transforms to primary (and optional offhand) weapon mounts
-    this.weaponMount.position.copy(kin.weaponPos);
-    this.weaponMount.quaternion.copy(kin.weaponQuat);
-
-    if (this.offhandMount) {
-      this.offhandMount.position.copy(kin.offhandPos);
-      this.offhandMount.quaternion.copy(kin.offhandQuat);
+    if (blend >= 0.999) {
+      this.weaponMount.position.copy(kin.weaponPos);
+      this.weaponMount.quaternion.copy(kin.weaponQuat);
+      if (this.offhandMount) {
+        this.offhandMount.position.copy(kin.offhandPos);
+        this.offhandMount.quaternion.copy(kin.offhandQuat);
+      }
+    } else {
+      this.weaponMount.position.lerp(kin.weaponPos, blend);
+      this.weaponMount.quaternion.slerp(kin.weaponQuat, blend);
+      if (this.offhandMount) {
+        this.offhandMount.position.lerp(kin.offhandPos, blend);
+        this.offhandMount.quaternion.slerp(kin.offhandQuat, blend);
+      }
     }
 
     // 4. Drive melee Slash Ribbon VFX

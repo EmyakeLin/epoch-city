@@ -332,4 +332,43 @@ export class NetClient {
       type: 'togglePause',
     });
   }
+
+  setZoneTactic(zoneId, tactic) {
+    return this.send({
+      type: 'setZoneTactic',
+      zoneId,
+      tactic,
+    });
+  }
+
+  setCustomTactics(rules) {
+    return this.send({
+      type: 'setCustomTactics',
+      rules: Array.isArray(rules) ? rules : [],
+    });
+  }
+
+  facilityAction(facilityId, actionId, agentId = null) {
+    return this.send({
+      type: 'facilityAction',
+      facilityId,
+      actionId,
+      agentId,
+    });
+  }
+
+  rerollFacility(facilityId) {
+    return this.send({
+      type: 'rerollFacility',
+      facilityId,
+    });
+  }
+
+  rematch(mode = 'city', seed = null) {
+    return this.send({
+      type: 'rematch',
+      mode,
+      seed,
+    });
+  }
 }

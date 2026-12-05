@@ -24,6 +24,21 @@ import {
 } from './sharedMaterials.js';
 import { assembleBuildingFromRecipe } from './buildingComponents.js';
 
+export const GROUND_LAYERS = Object.freeze({
+  SIDEWALK_BASE_TOP: 0.250,
+  ZONE_PAD_TOP: 0.254,
+  ZONE_TRIM_TOP: 0.258,
+  ROAD_TOP: 0.264,
+  LANE_DASH_TOP: 0.270,
+  CROSSWALK_TOP: 0.272,
+  OUTDOOR_SOLID_MAX: 0.274,
+  LAMP_POOL_Y: 0.276,
+  GROUND_WALK_Y: 0.278,
+  BUILDING_GROUND_FLOOR_TOP: 0.310,
+});
+
+export const GROUND_WALK_Y = GROUND_LAYERS.GROUND_WALK_Y;
+
 function makeBox(w, h, d, mat, x = 0, y = 0, z = 0, name = '') {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
   mesh.position.set(x, y, z);
@@ -31,6 +46,94 @@ function makeBox(w, h, d, mat, x = 0, y = 0, z = 0, name = '') {
   mesh.receiveShadow = true;
   if (name) mesh.name = name;
   return mesh;
+}
+
+/**
+ * Create a horizontal ground box with world-space planar top UVs so subdivided
+ * zone plaza pads and split road segments tile seamlessly with zero stretching.
+ */
+function makeTiledGroundBox(w, h, d, mat, x, y, z, tileSize = 8, name = '') {
+  const geom = new THREE.BoxGeometry(w, h, d);
+  const pos = geom.attributes.position;
+  const norm = geom.attributes.normal;
+  const uv = geom.attributes.uv;
+  if (pos && norm && uv) {
+    for (let i = 0; i < pos.count; i++) {
+      const ny = norm.getY(i);
+      if (Math.abs(ny) > 0.5) {
+        const wx = pos.getX(i) + x;
+        const wz = pos.getZ(i) + z;
+        uv.setXY(i, wx / tileSize, wz / tileSize);
+      }
+    }
+    uv.needsUpdate = true;
+  }
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.position.set(x, y, z);
+  mesh.castShadow = false;
+  mesh.receiveShadow = true;
+  if (name) mesh.name = name;
+  return mesh;
+}
+
+function rectsOverlap(a, b, eps = 1e-4) {
+  return (
+    Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX) > eps &&
+    Math.min(a.maxZ, b.maxZ) - Math.max(a.minZ, b.minZ) > eps
+  );
+}
+
+function expandRect(r, pad) {
+  return {
+    minX: r.minX - pad,
+    maxX: r.maxX + pad,
+    minZ: r.minZ - pad,
+    maxZ: r.maxZ + pad,
+  };
+}
+
+/**
+ * Exact 2D axis-aligned rectangle subtraction (`rect \ cut`), returning 0..4 disjoint pieces.
+ */
+function subtractRect(rect, cut, eps = 1e-4) {
+  const ox0 = Math.max(rect.minX, cut.minX);
+  const ox1 = Math.min(rect.maxX, cut.maxX);
+  const oz0 = Math.max(rect.minZ, cut.minZ);
+  const oz1 = Math.min(rect.maxZ, cut.maxZ);
+  if (ox1 - ox0 <= eps || oz1 - oz0 <= eps) {
+    return [rect];
+  }
+  const out = [];
+  if (oz0 - rect.minZ > eps) {
+    out.push({ minX: rect.minX, maxX: rect.maxX, minZ: rect.minZ, maxZ: oz0 });
+  }
+  if (rect.maxZ - oz1 > eps) {
+    out.push({ minX: rect.minX, maxX: rect.maxX, minZ: oz1, maxZ: rect.maxZ });
+  }
+  if (ox0 - rect.minX > eps) {
+    out.push({ minX: rect.minX, maxX: ox0, minZ: oz0, maxZ: oz1 });
+  }
+  if (rect.maxX - ox1 > eps) {
+    out.push({ minX: ox1, maxX: rect.maxX, minZ: oz0, maxZ: oz1 });
+  }
+  return out;
+}
+
+function subtractRectList(rects, cuts, minSize = 0.08) {
+  let current = rects;
+  for (const cut of cuts) {
+    const next = [];
+    for (const r of current) {
+      for (const piece of subtractRect(r, cut)) {
+        if (piece.maxX - piece.minX >= minSize && piece.maxZ - piece.minZ >= minSize) {
+          next.push(piece);
+        }
+      }
+    }
+    current = next;
+    if (current.length === 0) break;
+  }
+  return current;
 }
 
 function makeCyl(rt, rb, h, segs, mat, x = 0, y = 0, z = 0, name = '') {
@@ -95,11 +198,12 @@ function createStreetlight(x, z, faceYaw, poleMat, bulbMat, haloMat) {
   bulb.castShadow = false;
   g.add(bulb);
 
-  // Ground pool glow disc visible at night (lightweight alternative to dozens of PointLights)
-  const pool = new THREE.Mesh(new THREE.CircleGeometry(2.6, 16), haloMat);
+  // Ground pool glow disc strictly at world y = 0.276 (local 0.026 above SIDEWALK_Y = 0.250)
+  const pool = new THREE.Mesh(new THREE.CircleGeometry(2.4, 16), haloMat);
   pool.rotation.x = -Math.PI * 0.5;
-  pool.position.set(0, 0.03, 1.15);
+  pool.position.set(0, GROUND_LAYERS.LAMP_POOL_Y - SIM_CONFIG.SIDEWALK_Y, 1.15);
   pool.name = 'lamp_ground_pool';
+  pool.userData.isLightDecal = true;
   g.add(pool);
 
   return g;
@@ -289,13 +393,17 @@ export function createDroppedResourceModel(resourceType, amount = 10) {
       emissiveIntensity: 1.0,
       transparent: true,
       opacity: 0.55,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
       side: THREE.DoubleSide,
     });
 
     // Ground 50% salvageable aura ring
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.56, 24), auraRingMat);
     ring.rotation.x = -Math.PI * 0.5;
-    ring.position.y = 0.04;
+    ring.position.y = 0.016;
     ring.name = 'pure_energy_salvage_ring';
     group.add(ring);
 
@@ -335,19 +443,19 @@ export function createDroppedResourceModel(resourceType, amount = 10) {
   } else {
     // Detailed military Ammo Crate ('ammo')
     const oliveMat = new THREE.MeshStandardMaterial({
-      color: 0x4b5e3c,
+      color: 0x6f8558,
       roughness: 0.65,
-      metalness: 0.28,
+      metalness: 0.22,
     });
     const darkMetalMat = new THREE.MeshStandardMaterial({
-      color: 0x262c28,
-      roughness: 0.45,
-      metalness: 0.75,
+      color: 0x4b5563,
+      roughness: 0.44,
+      metalness: 0.48,
     });
     const brassMat = new THREE.MeshStandardMaterial({
       color: 0xeab308,
-      roughness: 0.28,
-      metalness: 0.88,
+      roughness: 0.30,
+      metalness: 0.56,
     });
     const amberGlowMat = new THREE.MeshStandardMaterial({
       color: 0xfbbf24,
@@ -361,12 +469,16 @@ export function createDroppedResourceModel(resourceType, amount = 10) {
       emissiveIntensity: 0.85,
       transparent: true,
       opacity: 0.45,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
       side: THREE.DoubleSide,
     });
 
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.58, 24), ringMat);
     ring.rotation.x = -Math.PI * 0.5;
-    ring.position.y = 0.04;
+    ring.position.y = 0.016;
     ring.name = 'ammo_pickup_ring';
     group.add(ring);
 
@@ -444,119 +556,311 @@ export function assembleCityFromBlueprint(blueprint = CITY_MAP_BLUEPRINT) {
   const centerX = (bounds.minX + bounds.maxX) * 0.5;
   const centerZ = (bounds.minZ + bounds.maxZ) * 0.5;
 
-  // 1. Base terrain & urban sidewalk slab
+  // 1. Base terrain & sunlit warm-stone urban sidewalk slab (strict top y = 0.250)
+  const baseGroundTex = textures.sidewalk.clone();
+  baseGroundTex.repeat.set(1, 1);
+  baseGroundTex.needsUpdate = true;
   const baseGroundMat = new THREE.MeshStandardMaterial({
-    color: 0x3b444f,
-    map: textures.sidewalk,
-    roughness: 0.92,
+    color: 0xc5bfb3,
+    map: baseGroundTex,
+    roughness: 0.88,
     metalness: 0.04,
   });
-  const baseTerrain = makeBox(totalW + 24, 0.25, totalD + 24, baseGroundMat, centerX, SIM_CONFIG.SIDEWALK_Y * 0.5, centerZ, 'city_sidewalk_base');
-  baseTerrain.castShadow = false;
+  const baseTerrain = makeTiledGroundBox(
+    totalW + 24,
+    GROUND_LAYERS.SIDEWALK_BASE_TOP,
+    totalD + 24,
+    baseGroundMat,
+    centerX,
+    GROUND_LAYERS.SIDEWALK_BASE_TOP * 0.5,
+    centerZ,
+    10,
+    'city_sidewalk_base',
+  );
+  baseTerrain.userData.groundLayer = 'sidewalk_base';
   root.add(baseTerrain);
 
-  // 2. District zone ground plaza pads (distinct color/texture identity per district!)
+  // Precompute road & building exclusion rectangles so ZERO ground layers ever overlap coplanarly!
+  const ewRoadDefs = [];
+  const nsRoadDefs = [];
+  const allRoadRects = [];
+  for (const r of blueprint.roads) {
+    const isH = Math.abs(r.x2 - r.x1) >= Math.abs(r.z2 - r.z1);
+    const minX = isH ? Math.min(r.x1, r.x2) : r.x1 - r.width * 0.5;
+    const maxX = isH ? Math.max(r.x1, r.x2) : r.x1 + r.width * 0.5;
+    const minZ = isH ? r.z1 - r.width * 0.5 : Math.min(r.z1, r.z2);
+    const maxZ = isH ? r.z1 + r.width * 0.5 : Math.max(r.z1, r.z2);
+    const rect = { minX, maxX, minZ, maxZ };
+    allRoadRects.push(rect);
+    if (isH) ewRoadDefs.push({ road: r, rect });
+    else nsRoadDefs.push({ road: r, rect });
+  }
+  const ewRoadRects = ewRoadDefs.map((d) => d.rect);
+  const roadCutRects = allRoadRects.map((r) => expandRect(r, 0.02));
+  const buildingCutRects = blueprint.buildings.map((b) => ({
+    minX: b.x - b.width * 0.5 - 0.16,
+    maxX: b.x + b.width * 0.5 + 0.16,
+    minZ: b.z - b.depth * 0.5 - 0.16,
+    maxZ: b.z + b.depth * 0.5 + 0.16,
+  }));
+
+  // 2. District zone ground plaza pads (strictly non-overlapping, subtracted from roads & buildings, y_top = 0.254!)
   const zoneVisuals = {
-    [DISTRICT_ZONES.DOWNTOWN]: { color: 0x455061, border: 0x38bdf8 },
-    [DISTRICT_ZONES.WORKSHOP_STREET]: { color: 0x4c443c, border: 0xf59e0b },
-    [DISTRICT_ZONES.BLACK_MARKET]: { color: 0x2a2238, border: 0xd946ef },
-    [DISTRICT_ZONES.SUBURB]: { color: 0x56645a, border: 0x64748b },
+    [DISTRICT_ZONES.DOWNTOWN]: { color: 0xb8b2a6, border: 0x1463f3 },
+    [DISTRICT_ZONES.WORKSHOP_STREET]: { color: 0xc5b6a0, border: 0xf0a202 },
+    [DISTRICT_ZONES.BLACK_MARKET]: { color: 0x8e86a4, border: 0xd946ef },
+    [DISTRICT_ZONES.SUBURB]: { color: 0xbac4b4, border: 0x00a372 },
   };
   const zoneGroup = new THREE.Group();
   zoneGroup.name = 'district_zones';
+  const placedZoneRects = [];
+  const placedTrimRects = [];
+  const zonePadThickness = GROUND_LAYERS.ZONE_PAD_TOP - GROUND_LAYERS.SIDEWALK_BASE_TOP; // 0.004m
+  const zoneTrimThickness = GROUND_LAYERS.ZONE_TRIM_TOP - GROUND_LAYERS.ZONE_PAD_TOP; // 0.004m
+
+  const plazaSidewalkTex = textures.sidewalk.clone();
+  plazaSidewalkTex.repeat.set(1, 1);
+  plazaSidewalkTex.needsUpdate = true;
+  const plazaWorkshopTex = textures.industrialMetal.clone();
+  plazaWorkshopTex.repeat.set(1, 1);
+  plazaWorkshopTex.needsUpdate = true;
+
   for (const z of blueprint.zones) {
     const zv = zoneVisuals[z.type] || zoneVisuals[DISTRICT_ZONES.DOWNTOWN];
     const zMat = new THREE.MeshStandardMaterial({
       color: zv.color,
-      map: z.type === DISTRICT_ZONES.WORKSHOP_STREET ? textures.industrialMetal : textures.sidewalk,
-      roughness: 0.88,
-      metalness: 0.08,
+      map: z.type === DISTRICT_ZONES.WORKSHOP_STREET ? plazaWorkshopTex : plazaSidewalkTex,
+      roughness: 0.84,
+      metalness: 0.06,
+      polygonOffset: true,
+      polygonOffsetFactor: -0.5,
+      polygonOffsetUnits: -0.5,
     });
-    const pad = makeBox(z.w, 0.04, z.d, zMat, z.x, SIM_CONFIG.SIDEWALK_Y + 0.01, z.z, `zone_pad_${z.id}`);
-    pad.castShadow = false;
-    zoneGroup.add(pad);
+    const rawZoneRect = {
+      minX: z.x - z.w * 0.5,
+      maxX: z.x + z.w * 0.5,
+      minZ: z.z - z.d * 0.5,
+      maxZ: z.z + z.d * 0.5,
+    };
 
-    // Subtle glowing corner zone markers
+    // Subtract previously placed zones, all roads, and all building footprints -> 0 coplanar overlap!
+    const zonePieces = subtractRectList(
+      [rawZoneRect],
+      [...placedZoneRects, ...roadCutRects, ...buildingCutRects],
+      0.15,
+    );
+    zonePieces.forEach((p, idx) => {
+      const pw = p.maxX - p.minX;
+      const pd = p.maxZ - p.minZ;
+      const px = (p.minX + p.maxX) * 0.5;
+      const pz = (p.minZ + p.maxZ) * 0.5;
+      const pad = makeTiledGroundBox(
+        pw,
+        zonePadThickness,
+        pd,
+        zMat,
+        px,
+        GROUND_LAYERS.ZONE_PAD_TOP - zonePadThickness * 0.5,
+        pz,
+        8,
+        `zone_pad_${z.id}_${idx}`,
+      );
+      pad.userData.groundLayer = 'zone_pad';
+      zoneGroup.add(pad);
+    });
+
+    // Subtle luminous district perimeter trim strips strictly outside roads, buildings & other zones (y_top = 0.258)
     const bMat = new THREE.MeshStandardMaterial({
       color: zv.border,
       emissive: zv.border,
-      emissiveIntensity: 0.35,
-      roughness: 0.3,
+      emissiveIntensity: 0.26,
+      roughness: 0.35,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
-    nightMaterials.push({ mat: bMat, dayEmissive: 0.18, nightEmissive: 1.05 });
-    const trim = makeBox(z.w, 0.03, 0.18, bMat, z.x, SIM_CONFIG.SIDEWALK_Y + 0.035, z.z - z.d * 0.5, `zone_trim_n_${z.id}`);
-    const trimS = makeBox(z.w, 0.03, 0.18, bMat, z.x, SIM_CONFIG.SIDEWALK_Y + 0.035, z.z + z.d * 0.5, `zone_trim_s_${z.id}`);
-    trim.castShadow = false;
-    trimS.castShadow = false;
-    zoneGroup.add(trim, trimS);
+    nightMaterials.push({ mat: bMat, dayEmissive: 0.16, nightEmissive: 1.05 });
+
+    const trimW = 0.20;
+    const rawTrimRects = [
+      { minX: rawZoneRect.minX, maxX: rawZoneRect.maxX, minZ: rawZoneRect.minZ, maxZ: rawZoneRect.minZ + trimW },
+      { minX: rawZoneRect.minX, maxX: rawZoneRect.maxX, minZ: rawZoneRect.maxZ - trimW, maxZ: rawZoneRect.maxZ },
+      { minX: rawZoneRect.minX, maxX: rawZoneRect.minX + trimW, minZ: rawZoneRect.minZ + trimW, maxZ: rawZoneRect.maxZ - trimW },
+      { minX: rawZoneRect.maxX - trimW, maxX: rawZoneRect.maxX, minZ: rawZoneRect.minZ + trimW, maxZ: rawZoneRect.maxZ - trimW },
+    ];
+    const trimCuts = [
+      ...placedZoneRects,
+      ...placedTrimRects,
+      ...allRoadRects.map((r) => expandRect(r, 0.12)),
+      ...buildingCutRects.map((r) => expandRect(r, 0.08)),
+    ];
+    const trimPieces = subtractRectList(rawTrimRects, trimCuts, 0.25);
+    trimPieces.forEach((tp, idx) => {
+      const tw = tp.maxX - tp.minX;
+      const td = tp.maxZ - tp.minZ;
+      const tx = (tp.minX + tp.maxX) * 0.5;
+      const tz = (tp.minZ + tp.maxZ) * 0.5;
+      const trim = makeBox(
+        tw,
+        zoneTrimThickness,
+        td,
+        bMat,
+        tx,
+        GROUND_LAYERS.ZONE_TRIM_TOP - zoneTrimThickness * 0.5,
+        tz,
+        `zone_trim_${z.id}_${idx}`,
+      );
+      trim.castShadow = false;
+      trim.userData.groundLayer = 'zone_trim';
+      zoneGroup.add(trim);
+      placedTrimRects.push(tp);
+    });
+
+    placedZoneRects.push(rawZoneRect);
   }
   root.add(zoneGroup);
 
-  // 3. Multi-lane asphalt roads, dashed lane markings, curbs & crosswalks
+  // 3. Multi-lane asphalt roads, dashed lane markings & crosswalks (0 intersection coplanar overlap!)
   const roadGroup = new THREE.Group();
   roadGroup.name = 'city_roads';
+  const roadAsphaltTex = textures.asphalt.clone();
+  roadAsphaltTex.repeat.set(1, 1);
+  roadAsphaltTex.needsUpdate = true;
   const asphaltMat = new THREE.MeshStandardMaterial({
-    color: 0x262b33,
-    map: textures.asphalt,
-    roughness: 0.9,
-    metalness: 0.05,
+    color: 0x748296,
+    map: roadAsphaltTex,
+    roughness: 0.88,
+    metalness: 0.04,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
   const laneMarkMat = new THREE.MeshStandardMaterial({
-    color: 0xe2e8f0,
-    roughness: 0.7,
+    color: 0xf5f2eb,
+    roughness: 0.65,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
   const avenueMarkMat = new THREE.MeshStandardMaterial({
     color: 0xfbbf24,
-    roughness: 0.65,
+    roughness: 0.60,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
 
+  const roadThickness = 0.020;
+  const roadCenterY = GROUND_LAYERS.ROAD_TOP - roadThickness * 0.5; // 0.254 -> top = 0.264
+
+  // 3a. Place ALL East-West roads continuously at y_top = 0.264
+  const placedRoadRects = [];
+  for (const { road: r, rect } of ewRoadDefs) {
+    const pieces = subtractRectList([rect], placedRoadRects, 0.08);
+    pieces.forEach((p, idx) => {
+      const pw = p.maxX - p.minX;
+      const pd = p.maxZ - p.minZ;
+      const px = (p.minX + p.maxX) * 0.5;
+      const pz = (p.minZ + p.maxZ) * 0.5;
+      const surface = makeTiledGroundBox(
+        pw,
+        roadThickness,
+        pd,
+        asphaltMat,
+        px,
+        roadCenterY,
+        pz,
+        7,
+        idx === 0 ? `road_${r.id}` : `road_${r.id}_seg_${idx}`,
+      );
+      surface.userData.groundLayer = 'road';
+      roadGroup.add(surface);
+      placedRoadRects.push(p);
+    });
+  }
+
+  // 3b. Split ALL North-South roads cleanly around every EW road so intersections are SINGLE-LAYER (0 Z-fighting!)
+  for (const { road: r, rect } of nsRoadDefs) {
+    const pieces = subtractRectList([rect], [...ewRoadRects, ...placedRoadRects], 0.08);
+    pieces.forEach((p, idx) => {
+      const pw = p.maxX - p.minX;
+      const pd = p.maxZ - p.minZ;
+      const px = (p.minX + p.maxX) * 0.5;
+      const pz = (p.minZ + p.maxZ) * 0.5;
+      const surface = makeTiledGroundBox(
+        pw,
+        roadThickness,
+        pd,
+        asphaltMat,
+        px,
+        roadCenterY,
+        pz,
+        7,
+        `road_${r.id}_seg_${idx}`,
+      );
+      surface.userData.groundLayer = 'road';
+      roadGroup.add(surface);
+      placedRoadRects.push(p);
+    });
+  }
+
+  // 3c. Zebra crosswalk stripes around central downtown intersection (0, 0) at y_top = 0.272 (+8mm above road!)
+  const crosswalkThickness = GROUND_LAYERS.CROSSWALK_TOP - GROUND_LAYERS.ROAD_TOP; // 0.008m
+  const crosswalkCenterY = GROUND_LAYERS.CROSSWALK_TOP - crosswalkThickness * 0.5;
+  const crosswalkRects = [];
+  for (let i = -3; i <= 3; i++) {
+    const offset = i * 1.15;
+    for (const s of [-6.2, 6.2]) {
+      const cw1 = makeBox(1.8, crosswalkThickness, 0.55, laneMarkMat, s, crosswalkCenterY, offset, 'crosswalk_ew');
+      const cw2 = makeBox(0.55, crosswalkThickness, 1.8, laneMarkMat, offset, crosswalkCenterY, s, 'crosswalk_ns');
+      cw1.castShadow = false;
+      cw2.castShadow = false;
+      cw1.userData.groundLayer = 'crosswalk';
+      cw2.userData.groundLayer = 'crosswalk';
+      roadGroup.add(cw1, cw2);
+      crosswalkRects.push(
+        { minX: s - 0.9, maxX: s + 0.9, minZ: offset - 0.275, maxZ: offset + 0.275 },
+        { minX: offset - 0.275, maxX: offset + 0.275, minZ: s - 0.9, maxZ: s + 0.9 },
+      );
+    }
+  }
+  const crosswalkGuardRects = crosswalkRects.map((c) => expandRect(c, 0.35));
+
+  // 3d. Center lane dashes at y_top = 0.270 (+6mm above road), strictly skipping ALL intersections & crosswalks!
+  const dashThickness = GROUND_LAYERS.LANE_DASH_TOP - GROUND_LAYERS.ROAD_TOP; // 0.006m
+  const dashCenterY = GROUND_LAYERS.LANE_DASH_TOP - dashThickness * 0.5;
+  const placedDashRects = [];
   for (const r of blueprint.roads) {
     const isH = Math.abs(r.x2 - r.x1) >= Math.abs(r.z2 - r.z1);
     const len = Math.hypot(r.x2 - r.x1, r.z2 - r.z1);
     const cx = (r.x1 + r.x2) * 0.5;
     const cz = (r.z1 + r.z2) * 0.5;
-    const rw = isH ? len : r.width;
-    const rd = isH ? r.width : len;
-
-    // Slight recess/overlay asphalt surface flush at sidewalk edge
-    const surface = makeBox(rw, 0.06, rd, asphaltMat, cx, SIM_CONFIG.SIDEWALK_Y + 0.02, cz, `road_${r.id}`);
-    surface.castShadow = false;
-    roadGroup.add(surface);
-
-    // Center lane dashes
     const dashStep = 5.5;
     const dashCount = Math.floor(len / dashStep);
     const markMat = r.kind === 'avenue' ? avenueMarkMat : laneMarkMat;
+    const perpGuardRects = (isH ? nsRoadDefs : ewRoadDefs).map((d) => expandRect(d.rect, 0.9));
+
     for (let i = 0; i < dashCount; i++) {
       const t = -len * 0.5 + (i + 0.5) * dashStep;
       const dx = isH ? cx + t : cx;
       const dz = isH ? cz : cz + t;
-      // Leave major intersections crisp
-      if (Math.abs(dx) < 5.2 && Math.abs(dz) < 5.2) continue;
-      const dash = makeBox(
-        isH ? 2.4 : 0.18,
-        0.02,
-        isH ? 0.18 : 2.4,
-        markMat,
-        dx,
-        SIM_CONFIG.SIDEWALK_Y + 0.06,
-        dz,
-        `dash_${r.id}_${i}`,
-      );
-      dash.castShadow = false;
-      roadGroup.add(dash);
-    }
-  }
+      const dw = isH ? 2.4 : 0.18;
+      const dd = isH ? 0.18 : 2.4;
+      const dashRect = {
+        minX: dx - dw * 0.5,
+        maxX: dx + dw * 0.5,
+        minZ: dz - dd * 0.5,
+        maxZ: dz + dd * 0.5,
+      };
+      if (perpGuardRects.some((g) => rectsOverlap(dashRect, g))) continue;
+      if (crosswalkGuardRects.some((g) => rectsOverlap(dashRect, g))) continue;
+      if (placedDashRects.some((g) => rectsOverlap(dashRect, g))) continue;
 
-  // Zebra crosswalk stripes around central downtown intersection (0, 0)
-  for (let i = -3; i <= 3; i++) {
-    const offset = i * 1.15;
-    for (const s of [-6.2, 6.2]) {
-      const cw1 = makeBox(1.8, 0.02, 0.55, laneMarkMat, s, SIM_CONFIG.SIDEWALK_Y + 0.062, offset, 'crosswalk_ew');
-      const cw2 = makeBox(0.55, 0.02, 1.8, laneMarkMat, offset, SIM_CONFIG.SIDEWALK_Y + 0.062, s, 'crosswalk_ns');
-      cw1.castShadow = false;
-      cw2.castShadow = false;
-      roadGroup.add(cw1, cw2);
+      const dash = makeBox(dw, dashThickness, dd, markMat, dx, dashCenterY, dz, `dash_${r.id}_${i}`);
+      dash.castShadow = false;
+      dash.userData.groundLayer = 'lane_dash';
+      roadGroup.add(dash);
+      placedDashRects.push(dashRect);
     }
   }
   root.add(roadGroup);
@@ -577,11 +881,15 @@ export function assembleCityFromBlueprint(blueprint = CITY_MAP_BLUEPRINT) {
     transparent: true,
     opacity: 0.0,
     depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
   nightMaterials.push({ mat: lampBulbMat, dayEmissive: 0.08, nightEmissive: 2.2 });
   nightMaterials.push({ mat: lampHaloMat, dayEmissive: 0.0, nightEmissive: 1.0, dayOpacity: 0.0, nightOpacity: 0.34 });
 
   let lampCount = 0;
+  const placedLampPools = [];
   for (const r of blueprint.roads) {
     const isH = Math.abs(r.x2 - r.x1) >= Math.abs(r.z2 - r.z1);
     const start = isH ? Math.min(r.x1, r.x2) : Math.min(r.z1, r.z2);
@@ -596,6 +904,11 @@ export function assembleCityFromBlueprint(blueprint = CITY_MAP_BLUEPRINT) {
         if (overlapsBuilding(lx, lz, blueprint.buildings, 1.3)) continue;
         if (overlapsRoad(lx, lz, blueprint.roads, 0.2)) continue;
         const yaw = isH ? (side > 0 ? Math.PI : 0) : (side > 0 ? -Math.PI * 0.5 : Math.PI * 0.5);
+        // Ensure light pool disc centers stay clear of each other (> 5.0m) so decals never overlap
+        const poolX = lx + Math.sin(yaw) * 1.15;
+        const poolZ = lz + Math.cos(yaw) * 1.15;
+        if (placedLampPools.some((pt) => Math.hypot(pt.x - poolX, pt.z - poolZ) < 5.0)) continue;
+        placedLampPools.push({ x: poolX, z: poolZ });
         lampGroup.add(createStreetlight(lx, lz, yaw, sharedMats.darkSteel, lampBulbMat, lampHaloMat));
         lampCount++;
       }

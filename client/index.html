@@ -3,8 +3,32 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Epoch City — 城战战术原型</title>
-  <link rel="stylesheet" href="/proto-a/proto-a.css">
+  <title>Epoch City — 昼夜都市即时战术原型</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #D6D2C7;
+      user-select: none;
+      -webkit-user-select: none;
+      font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", sans-serif;
+    }
+    #world-canvas,
+    #clash-canvas,
+    #gui-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+    }
+    #world-canvas { z-index: 1; }
+    #clash-canvas { z-index: 10; pointer-events: none; }
+    #gui-canvas   { z-index: 20; pointer-events: auto; }
+  </style>
   <script type="importmap">
   {
     "imports": {
@@ -16,7 +40,14 @@
 <body>
   <canvas id="world-canvas"></canvas>
   <canvas id="clash-canvas"></canvas>
-  <div id="hud-root"></div>
+  <canvas id="gui-canvas"></canvas>
+
+  <script src="/client/gui-v2/tokens.js"></script>
+  <script src="/client/gui-v2/data.js"></script>
+  <script src="/client/gui-v2/primitives.js"></script>
+  <script src="/client/gui-v2/layout.js"></script>
+  <script src="/client/gui-v2/render.js"></script>
+  <script src="/client/gui-v2/app.js"></script>
   <script type="module" src="/proto-a/main.js"></script>
 </body>
 </html>

@@ -24,6 +24,22 @@ const MIME_TYPES = {
   '.wasm': 'application/wasm',
 };
 
+const FACTION_EXEMPT_COMMANDS = new Set([
+  'join',
+  'claim_faction',
+  'release_faction',
+  'toggleAi',
+  'toggleFactionAi',
+  'set_ai',
+  'triggerSkirmish',
+  'trigger_skirmish',
+  'rematch',
+  'setTimeOfDay',
+  'set_time',
+  'togglePause',
+  'toggle_pause',
+]);
+
 function sanitizeRoomId(raw) {
   if (!raw || typeof raw !== 'string') return 'main';
   const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
@@ -42,6 +58,13 @@ function safeResolve(baseDir, relPath) {
 function resolveStaticCandidates(pathname) {
   if (pathname === '/' || pathname === '/index.html') {
     return [path.join(ROOT_DIR, 'client', 'index.html')];
+  }
+  if (pathname === '/gui-v2' || pathname === '/gui-v2/' || pathname === '/gui-v2.html') {
+    return [path.join(ROOT_DIR, 'client', 'gui-v2.html')];
+  }
+  if (pathname.startsWith('/gui-v2/')) {
+    const p = safeResolve(path.join(ROOT_DIR, 'client', 'gui-v2'), pathname.slice('/gui-v2/'.length));
+    return p ? [p] : [];
   }
   if (pathname.startsWith('/client/')) {
     const p = safeResolve(path.join(ROOT_DIR, 'client'), pathname.slice('/client/'.length));
@@ -115,11 +138,33 @@ export function createServer(options = {}) {
     }
   }
 
+  function syncAllRoomClients(room) {
+    for (const c of room.clients.values()) {
+      if (c.factionId) {
+        room.sim.deployFaction(c.factionId);
+      }
+    }
+    for (const preset of FACTION_PRESETS) {
+      syncAiOwnership(room, preset.id);
+    }
+  }
+
+  function broadcastRoomState(room, events = []) {
+    if (room.clients.size === 0) return;
+    const snapshot = room.sim.getSnapshot(getPlayersList(room));
+    const msg = JSON.stringify({ type: 'state', snapshot, events });
+    for (const ws of room.clients.keys()) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(msg);
+      }
+    }
+  }
+
   function getOrCreateRoom(roomId) {
     const id = sanitizeRoomId(roomId);
     if (rooms.has(id)) return rooms.get(id);
 
-    const sim = createWorldSim({ roomId: id, seed, mode: options.mode ?? '5v5' });
+    const sim = createWorldSim({ roomId: id, seed, mode: options.mode ?? 'city' });
     const room = {
       roomId: id,
       sim,
@@ -129,15 +174,9 @@ export function createServer(options = {}) {
     };
 
     room.interval = setInterval(() => {
-      const events = sim.step(simStepMs);
       if (room.clients.size === 0) return;
-      const snapshot = sim.getSnapshot(getPlayersList(room));
-      const msg = JSON.stringify({ type: 'state', snapshot, events });
-      for (const ws of room.clients.keys()) {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(msg);
-        }
-      }
+      const events = sim.step(simStepMs);
+      broadcastRoomState(room, events);
     }, tickMs);
     room.interval.unref?.();
 
@@ -146,7 +185,7 @@ export function createServer(options = {}) {
   }
 
   function pickAvailableFaction(room) {
-    const taken = new Set([...room.clients.values()].map((c) => c.factionId));
+    const taken = new Set([...room.clients.values()].map((c) => c.factionId).filter(Boolean));
     for (const preset of FACTION_PRESETS) {
       if (!taken.has(preset.id)) return preset.id;
     }
@@ -163,7 +202,7 @@ export function createServer(options = {}) {
 
       if (pathname === '/api/health') {
         const mainRoom = rooms.get('main') || [...rooms.values()][0];
-        const stats = mainRoom ? mainRoom.sim.getStats() : { tick: 0, agents: 0, timeOfDay: 13.5 };
+        const stats = mainRoom ? mainRoom.sim.getStats() : { tick: 0, agents: 0, timeOfDay: 10.5, mode: 'city' };
         let totalClients = 0;
         let totalAgents = 0;
         const roomSummary = [];
@@ -176,6 +215,7 @@ export function createServer(options = {}) {
             clients: r.clients.size,
             agents: rs.agents,
             tick: rs.tick,
+            mode: rs.mode,
           });
         }
         return sendJson(res, 200, {
@@ -185,6 +225,7 @@ export function createServer(options = {}) {
           totalAgents,
           tick: stats.tick,
           timeOfDay: stats.timeOfDay,
+          mode: stats.mode,
           rooms: roomSummary,
         });
       }
@@ -267,7 +308,7 @@ export function createServer(options = {}) {
       playerName: client.name,
       factions: initialSnap.factions,
       snapshot: initialSnap,
-      seed,
+      seed: initialSnap.matchState?.seed ?? seed,
     });
 
     ws.on('pong', () => {
@@ -285,14 +326,20 @@ export function createServer(options = {}) {
 
       const sim = room.sim;
 
-      // Strict faction spoofing guard
-      if (msg.type !== 'join' && msg.type !== 'toggleAi' && msg.type !== 'toggleFactionAi' && msg.factionId && msg.factionId !== client.factionId) {
-        return sendWs(ws, { type: 'error', code: 'FORBIDDEN', message: '越权指令：禁止操控非本方阵营' });
+      // Strict faction ownership & spoofing guard for all faction-scoped commands
+      if (!FACTION_EXEMPT_COMMANDS.has(msg.type)) {
+        if (!client.factionId) {
+          return sendWs(ws, { type: 'error', code: 'FORBIDDEN', message: '未认领阵营，禁止执行阵营指令' });
+        }
+        if (msg.factionId && msg.factionId !== client.factionId) {
+          return sendWs(ws, { type: 'error', code: 'FORBIDDEN', message: '越权指令：禁止操控非本方阵营' });
+        }
       }
 
       let result = { ok: true };
       switch (msg.type) {
-        case 'join': {
+        case 'join':
+        case 'claim_faction': {
           const nextFaction = msg.factionId;
           if (!FACTION_PRESETS.some((f) => f.id === nextFaction)) {
             return sendWs(ws, { type: 'error', code: 'INVALID_FACTION', message: '无效阵营 ID' });
@@ -319,13 +366,47 @@ export function createServer(options = {}) {
           });
           return;
         }
+        case 'release_faction': {
+          const prevFaction = client.factionId;
+          if (!prevFaction) {
+            return sendWs(ws, { type: 'error', code: 'REJECTED', command: msg.type, message: '当前未认领任何阵营' });
+          }
+          client.factionId = null;
+          room.manualAiOff.delete(prevFaction);
+          syncAiOwnership(room, prevFaction);
+          const snap = sim.getSnapshot(getPlayersList(room));
+          sendWs(ws, {
+            type: 'released',
+            clientId: client.clientId,
+            roomId: room.roomId,
+            factionId: null,
+            releasedFactionId: prevFaction,
+            factions: snap.factions,
+            snapshot: snap,
+          });
+          return;
+        }
         case 'useSlot':
+        case 'use_slot':
           result = sim.useSlot(client.factionId, msg.agentId, msg.slot ?? msg.slotIndex);
           break;
         case 'setTactic':
+        case 'set_tactic':
           result = sim.setTactic(client.factionId, msg.tactic ?? msg.mode ?? msg.key);
           break;
+        case 'setZoneTactic':
+        case 'set_zone_tactic':
+          result = sim.setZoneTactic(client.factionId, {
+            zoneId: msg.zoneId,
+            tactic: msg.tactic ?? msg.mode ?? msg.key,
+          });
+          break;
+        case 'setCustomTactics':
+        case 'set_custom_tactics':
+          result = sim.setCustomTactics(client.factionId, msg.rules ?? msg.customTactics ?? []);
+          break;
         case 'castOperation':
+        case 'cast_operation':
           result = sim.castOperation(client.factionId, {
             cardType: msg.cardType,
             agentIds: msg.agentIds,
@@ -333,6 +414,7 @@ export function createServer(options = {}) {
           });
           break;
         case 'collectDrop':
+        case 'collect_drop':
           result = sim.collectDrop(client.factionId, msg.agentId, msg.dropId);
           break;
         case 'redeploy':
@@ -341,11 +423,35 @@ export function createServer(options = {}) {
         case 'treat':
           result = sim.treat(client.factionId, msg.agentId);
           break;
-        case 'triggerSkirmish':
-          result = sim.triggerSkirmish(msg.mode);
-          for (const c of room.clients.values()) syncAiOwnership(room, c.factionId);
+        case 'facilityAction':
+        case 'facility_action':
+          result = sim.useFacility(
+            client.factionId,
+            msg.facilityId ?? msg.facility,
+            msg.actionId ?? msg.offerId ?? msg.itemId ?? msg.action,
+            {
+              agentId: msg.agentId ?? msg.targetAgentId ?? null,
+              chipId: msg.chipId ?? null,
+              archetypeId: msg.archetypeId ?? null,
+            },
+          );
           break;
-        case 'setTimeOfDay': {
+        case 'rerollFacility':
+        case 'reroll_facility':
+          result = sim.rerollFacilityStock(client.factionId, msg.facilityId ?? msg.facility);
+          break;
+        case 'triggerSkirmish':
+        case 'trigger_skirmish':
+          result = sim.triggerSkirmish(msg.mode);
+          syncAllRoomClients(room);
+          break;
+        case 'rematch':
+          result = sim.rematch({ mode: msg.mode, seed: msg.seed });
+          syncAllRoomClients(room);
+          broadcastRoomState(room, []);
+          break;
+        case 'setTimeOfDay':
+        case 'set_time': {
           const rawHour = msg.hour ?? msg.timeOfDay;
           const hour = rawHour !== undefined && rawHour !== null ? Number(rawHour) : undefined;
           const speed = msg.speed !== undefined && msg.speed !== null ? Number(msg.speed) : undefined;
@@ -353,10 +459,12 @@ export function createServer(options = {}) {
           break;
         }
         case 'togglePause':
+        case 'toggle_pause':
           result = sim.togglePause(msg.paused);
           break;
         case 'toggleAi':
-        case 'toggleFactionAi': {
+        case 'toggleFactionAi':
+        case 'set_ai': {
           const targetFaction = msg.factionId || 'f2';
           if (!FACTION_PRESETS.some((f) => f.id === targetFaction)) {
             return sendWs(ws, { type: 'error', code: 'INVALID_FACTION', message: '无效阵营 ID' });
@@ -367,7 +475,9 @@ export function createServer(options = {}) {
           }
           const curSnap = sim.getSnapshot(getPlayersList(room));
           const curF = curSnap.factions.find((f) => f.id === targetFaction);
-          const nextAi = typeof msg.isAi === 'boolean' ? msg.isAi : !(curF?.isAi ?? false);
+          const nextAi = typeof msg.isAi === 'boolean'
+            ? msg.isAi
+            : (typeof msg.enabled === 'boolean' ? msg.enabled : !(curF?.isAi ?? false));
           if (nextAi && !curF?.deployed) {
             sim.deployFaction(targetFaction);
           }

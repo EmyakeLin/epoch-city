@@ -24,11 +24,13 @@
  *   5. 100% equal parity across all simultaneous multi-pair clashes (no focus dimming/hiding)
  */
 
-import { AGENT_ARCHETYPES, FACTION_PRESETS, SIM_CONFIG } from '../../shared/spec.js';
+import { AGENT_ARCHETYPES, CITY_MAP_BLUEPRINT, FACTION_PRESETS, SIM_CONFIG, getFloorY } from '../../shared/spec.js';
 
 export const DICE_TIERS = [4, 6, 8, 10, 12, 16, 20];
 export const STATUS_ARCHETYPES = ['burn', 'bleed', 'wound', 'tremor', 'poise', 'charge', 'hope', 'despair'];
 export const REF_PPM = 110.0;
+export const OUTDOOR_AGENT_GROUND_Y = 0.278;
+export const INDOOR_FLOOR_SURFACE_OFFSET = 0.06;
 
 export const FOOT_WORLD_RADII = {
   coneBase: 0.465,
@@ -43,7 +45,7 @@ export const FOOT_WORLD_RADII = {
   hpCenter: 0.885,
   labelRadius: 0.88,
   labelAnglePastEnd: 0.56,
-  floorY: 0.018,
+  floorY: 0.016,
 };
 
 const HUD_BASE = {
@@ -1070,24 +1072,41 @@ function normalizeDieSpec(rawDie, idx = 0) {
   };
 }
 
+function elevateAgentGroundY(x, rawY, z, agent) {
+  const isInsideFootprint = CITY_MAP_BLUEPRINT.buildings.some(
+    (b) => Math.abs(x - b.x) <= b.width * 0.5 + 0.1 && Math.abs(z - b.z) <= b.depth * 0.5 + 0.1,
+  );
+  const hasBuilding = Boolean(agent?.buildingId) || isInsideFootprint;
+  const floorIdx = typeof agent?.floorIndex === 'number' && Number.isFinite(agent.floorIndex) ? agent.floorIndex : null;
+  if (hasBuilding || (floorIdx !== null && floorIdx > 0)) {
+    const baseY = Number.isFinite(rawY) ? rawY : getFloorY(Math.max(0, floorIdx || 0));
+    if (floorIdx !== null && Math.abs(baseY - getFloorY(floorIdx)) <= 0.15) {
+      return getFloorY(floorIdx) + INDOOR_FLOOR_SURFACE_OFFSET;
+    }
+    return baseY + INDOOR_FLOOR_SURFACE_OFFSET;
+  }
+  return Math.max(Number.isFinite(rawY) ? rawY : OUTDOOR_AGENT_GROUND_Y, OUTDOOR_AGENT_GROUND_Y);
+}
+
 function resolveAgentPosition(agent) {
   const p = agent.position || agent.pos;
+  let x = 0;
+  let y = SIM_CONFIG.SIDEWALK_Y;
+  let z = 0;
   if (Array.isArray(p)) {
-    return [
-      Number(p[0]) || 0,
-      p.length >= 3 && Number.isFinite(Number(p[1])) ? Number(p[1]) : SIM_CONFIG.SIDEWALK_Y,
-      Number(p.length >= 3 ? p[2] : p[1]) || 0,
-    ];
+    x = Number(p[0]) || 0;
+    y = p.length >= 3 && Number.isFinite(Number(p[1])) ? Number(p[1]) : SIM_CONFIG.SIDEWALK_Y;
+    z = Number(p.length >= 3 ? p[2] : p[1]) || 0;
+  } else if (p && typeof p === 'object') {
+    x = Number(p.x) || 0;
+    y = Number.isFinite(Number(p.y)) && p.z !== undefined ? Number(p.y) : SIM_CONFIG.SIDEWALK_Y;
+    z = Number(p.z ?? p.y) || 0;
+  } else {
+    x = Number(agent.x) || 0;
+    y = Number.isFinite(Number(agent.y)) ? Number(agent.y) : SIM_CONFIG.SIDEWALK_Y;
+    z = Number(agent.z) || 0;
   }
-  if (p && typeof p === 'object') {
-    const y = Number.isFinite(Number(p.y)) && p.z !== undefined ? Number(p.y) : SIM_CONFIG.SIDEWALK_Y;
-    return [Number(p.x) || 0, y, Number(p.z ?? p.y) || 0];
-  }
-  return [
-    Number(agent.x) || 0,
-    Number.isFinite(Number(agent.y)) ? Number(agent.y) : SIM_CONFIG.SIDEWALK_Y,
-    Number(agent.z) || 0,
-  ];
+  return [x, elevateAgentGroundY(x, y, z, agent), z];
 }
 
 function resolveAgentSideIsAlly(agent, factionPresets = FACTION_PRESETS) {

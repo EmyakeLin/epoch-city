@@ -103,14 +103,18 @@ export function createSignTexture(label, bgCss = '#111827', fgCss = '#f8fafc', a
 
 /**
  * Create reusable procedural architectural texture set.
+ * High-luminance neutral grey/white base albedo so PBR multiplication (`albedo = color * map`)
+ * preserves crisp tactile grain, expansion joints, tile lines, and corrugated ribs without darkening!
  */
 export function createProceduralTextureSet() {
   const asphalt = buildDataTexture(
     64,
     (x, y) => {
       const n = hash2D(x, y, 101);
-      const v = 34 + n * 16;
-      return [v, v + 1, v + 4, 255];
+      const fine = hash2D(x * 3 + 7, y * 3 + 11, 109);
+      const fleck = fine > 0.9 ? 14 : 0;
+      const v = Math.min(192, 152 + n * 32 + fleck);
+      return [v - 2, v, v + 4, 255];
     },
     6,
     6,
@@ -121,8 +125,8 @@ export function createProceduralTextureSet() {
     (x, y, s) => {
       const seam = x === 0 || y === 0 || y === s / 2;
       const n = hash2D(x, y, 202);
-      const base = seam ? 95 : 138 + n * 18;
-      return [base, base + 2, base + 5, 255];
+      const base = seam ? 186 : 216 + n * 24;
+      return [base + 2, base + 1, base - 2, 255];
     },
     2,
     2,
@@ -130,11 +134,11 @@ export function createProceduralTextureSet() {
 
   const interiorFloor = buildDataTexture(
     64,
-    (x, y, s) => {
+    (x, y) => {
       const tile = x % 16 === 0 || y % 16 === 0;
       const n = hash2D(x, y, 303);
-      const base = tile ? 88 : 116 + n * 10;
-      return [base, base + 4, base + 9, 255];
+      const base = tile ? 188 : 214 + n * 20;
+      return [base, base + 2, base + 5, 255];
     },
     3,
     3,
@@ -145,8 +149,8 @@ export function createProceduralTextureSet() {
     (x, y) => {
       const seam = x % 32 === 0 || y % 32 === 0;
       const n = hash2D(x, y, 404);
-      const v = seam ? 110 : 158 + n * 14;
-      return [v, v - 1, v - 4, 255];
+      const v = seam ? 190 : 222 + n * 20;
+      return [v + 3, v + 1, v - 4, 255];
     },
     4,
     4,
@@ -155,10 +159,10 @@ export function createProceduralTextureSet() {
   const industrialMetal = buildDataTexture(
     64,
     (x, y) => {
-      const rib = x % 8 < 2 ? -18 : 10;
+      const rib = x % 8 < 2 ? -18 : 12;
       const n = hash2D(x, y, 505);
-      const v = 74 + rib + n * 10;
-      return [v + 6, v + 2, v, 255];
+      const v = Math.max(185, Math.min(235, 204 + rib + n * 16));
+      return [v + 3, v + 1, v - 1, 255];
     },
     2,
     2,
@@ -174,57 +178,57 @@ export function createProceduralTextureSet() {
 }
 
 /**
- * Architectural zone style descriptors so each district has a distinct visual identity
- * while every building still uses the exact same modular component factories.
+ * Architectural zone style descriptors so each district has a distinct, bright modern-urban
+ * identity harmonizing with the warm-paper / obsidian-ink Constructivist HUD.
  */
 export function getZoneArchitecturalStyle(zoneType) {
   switch (zoneType) {
     case DISTRICT_ZONES.WORKSHOP_STREET:
       return {
         zone: zoneType,
-        wallColor: 0x47423e,
+        wallColor: 0xcabfb0,
         trimColor: 0xd97706,
-        frameColor: 0x292524,
-        glassColor: 0x94a3b8,
-        windowGlowColor: 0xffb347,
-        slabColor: 0x57534e,
+        frameColor: 0x57534e,
+        glassColor: 0xb3cce0,
+        windowGlowColor: 0xffbc58,
+        slabColor: 0xd4cabd,
         accentNeon: 0xf59e0b,
         facadeStyle: 'industrial',
       };
     case DISTRICT_ZONES.BLACK_MARKET:
       return {
         zone: zoneType,
-        wallColor: 0x262134,
-        trimColor: 0xc026d3,
-        frameColor: 0x171421,
-        glassColor: 0x6d5b97,
-        windowGlowColor: 0xe879f9,
-        slabColor: 0x342f44,
-        accentNeon: 0xd946ef,
+        wallColor: 0x7e7898,
+        trimColor: 0xd946ef,
+        frameColor: 0x453e5e,
+        glassColor: 0xa98ef5,
+        windowGlowColor: 0xf0abfc,
+        slabColor: 0x928cad,
+        accentNeon: 0xe879f9,
         facadeStyle: 'clandestine',
       };
     case DISTRICT_ZONES.SUBURB:
       return {
         zone: zoneType,
-        wallColor: 0x7b8794,
-        trimColor: 0x38bdf8,
-        frameColor: 0x334155,
-        glassColor: 0xbae6fd,
+        wallColor: 0xddd7cb,
+        trimColor: 0x0ea5e9,
+        frameColor: 0x536273,
+        glassColor: 0xc2e9fd,
         windowGlowColor: 0xfff3c4,
-        slabColor: 0x8b95a1,
-        accentNeon: 0x38bdf8,
+        slabColor: 0xe4dfd4,
+        accentNeon: 0x10b981,
         facadeStyle: 'suburban',
       };
     case DISTRICT_ZONES.DOWNTOWN:
     default:
       return {
         zone: DISTRICT_ZONES.DOWNTOWN,
-        wallColor: 0x526071,
-        trimColor: 0x0ea5e9,
-        frameColor: 0x1e293b,
-        glassColor: 0x93c5fd,
+        wallColor: 0xd0d9e3,
+        trimColor: 0x1463f3,
+        frameColor: 0x4a5a6e,
+        glassColor: 0x9bd0fc,
         windowGlowColor: 0xffe8a3,
-        slabColor: 0x64748b,
+        slabColor: 0xdad7cf,
         accentNeon: 0x38bdf8,
         facadeStyle: 'modern',
       };
@@ -233,97 +237,98 @@ export function getZoneArchitecturalStyle(zoneType) {
 
 /**
  * Shared PBR material library reused across modular rooms, stairs, elevators, and props.
+ * Balanced architectural metalness (0.28..0.58) so steel & brass gleam crisply under IBL without darkening.
  */
 export function createSharedBuildingMaterials(textures = createProceduralTextureSet()) {
   return {
     textures,
     concrete: new THREE.MeshStandardMaterial({
-      color: 0xb8c0cc,
+      color: 0xe2ddd4,
       map: textures.concrete,
-      roughness: 0.85,
-      metalness: 0.08,
-    }),
-    floorTile: new THREE.MeshStandardMaterial({
-      color: 0x9aa6b5,
-      map: textures.interiorFloor,
-      roughness: 0.72,
-      metalness: 0.1,
-    }),
-    darkSteel: new THREE.MeshStandardMaterial({
-      color: 0x2b3440,
-      roughness: 0.42,
-      metalness: 0.78,
-    }),
-    brushedMetal: new THREE.MeshStandardMaterial({
-      color: 0x8a95a5,
-      roughness: 0.35,
-      metalness: 0.82,
-    }),
-    brass: new THREE.MeshStandardMaterial({
-      color: 0xd4a44c,
-      roughness: 0.32,
-      metalness: 0.85,
-    }),
-    industrialSteel: new THREE.MeshStandardMaterial({
-      color: 0x55524e,
-      map: textures.industrialMetal,
-      roughness: 0.55,
-      metalness: 0.65,
-    }),
-    wood: new THREE.MeshStandardMaterial({
-      color: 0x7c5438,
-      roughness: 0.78,
+      roughness: 0.82,
       metalness: 0.05,
     }),
+    floorTile: new THREE.MeshStandardMaterial({
+      color: 0xdbe2ea,
+      map: textures.interiorFloor,
+      roughness: 0.68,
+      metalness: 0.08,
+    }),
+    darkSteel: new THREE.MeshStandardMaterial({
+      color: 0x526072,
+      roughness: 0.42,
+      metalness: 0.46,
+    }),
+    brushedMetal: new THREE.MeshStandardMaterial({
+      color: 0xb8c4d4,
+      roughness: 0.34,
+      metalness: 0.54,
+    }),
+    brass: new THREE.MeshStandardMaterial({
+      color: 0xe2b75c,
+      roughness: 0.34,
+      metalness: 0.56,
+    }),
+    industrialSteel: new THREE.MeshStandardMaterial({
+      color: 0xa8a196,
+      map: textures.industrialMetal,
+      roughness: 0.50,
+      metalness: 0.38,
+    }),
+    wood: new THREE.MeshStandardMaterial({
+      color: 0xa47451,
+      roughness: 0.74,
+      metalness: 0.04,
+    }),
     darkWood: new THREE.MeshStandardMaterial({
-      color: 0x4b3324,
-      roughness: 0.72,
-      metalness: 0.06,
+      color: 0x73503a,
+      roughness: 0.70,
+      metalness: 0.05,
     }),
     whiteEnamel: new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      roughness: 0.35,
-      metalness: 0.15,
+      color: 0xf4f2ec,
+      roughness: 0.34,
+      metalness: 0.12,
     }),
     oliveCrate: new THREE.MeshStandardMaterial({
-      color: 0x4a5d3b,
-      roughness: 0.72,
-      metalness: 0.22,
+      color: 0x6f8558,
+      roughness: 0.70,
+      metalness: 0.16,
     }),
     sandbag: new THREE.MeshStandardMaterial({
-      color: 0x9b8b6b,
-      roughness: 0.92,
+      color: 0xc2b293,
+      roughness: 0.90,
       metalness: 0.02,
     }),
     foliage: new THREE.MeshStandardMaterial({
-      color: 0x2f855a,
-      roughness: 0.82,
-      metalness: 0.04,
+      color: 0x3fa36d,
+      roughness: 0.78,
+      metalness: 0.03,
     }),
     curtainDark: new THREE.MeshStandardMaterial({
-      color: 0x4c1d4f,
-      roughness: 0.88,
-      metalness: 0.05,
+      color: 0x7a347e,
+      roughness: 0.84,
+      metalness: 0.04,
       side: THREE.DoubleSide,
     }),
     matCanvas: new THREE.MeshStandardMaterial({
-      color: 0x1e3a5f,
-      roughness: 0.85,
+      color: 0x355f91,
+      roughness: 0.82,
       metalness: 0.04,
     }),
     glassClear: new THREE.MeshStandardMaterial({
-      color: 0x9bd5f5,
-      roughness: 0.12,
-      metalness: 0.2,
+      color: 0xbce3fa,
+      roughness: 0.14,
+      metalness: 0.18,
       transparent: true,
-      opacity: 0.38,
+      opacity: 0.40,
     }),
     glassTinted: new THREE.MeshStandardMaterial({
-      color: 0x385878,
-      roughness: 0.16,
-      metalness: 0.3,
+      color: 0x6890b8,
+      roughness: 0.18,
+      metalness: 0.24,
       transparent: true,
-      opacity: 0.45,
+      opacity: 0.46,
     }),
     glowCyan: new THREE.MeshStandardMaterial({
       color: 0x38bdf8,

@@ -29,6 +29,7 @@ import {
 } from './sharedMaterials.js';
 
 export const CORE_FOOTPRINT = 2.8;
+export const BUILDING_FLOOR_SURFACE_OFFSET = 0.06;
 const SLAB_THICKNESS = 0.24;
 const WALL_THICKNESS = 0.18;
 
@@ -65,25 +66,26 @@ export function createStairwellModule(floorCount, style = {}) {
   const fh = SIM_CONFIG.FLOOR_HEIGHT;
   const size = CORE_FOOTPRINT;
   const half = size * 0.5;
+  const baseOffsetY = style.slabTopOffset ?? BUILDING_FLOOR_SURFACE_OFFSET;
   const totalHeight = Math.max(1, floorCount) * fh;
   const group = new THREE.Group();
   group.name = 'module_stairwell';
   group.userData.moduleType = MODULE_TYPES.STAIRWELL;
 
   const concreteMat = new THREE.MeshStandardMaterial({
-    color: style.slabColor ?? 0x64748b,
-    roughness: 0.85,
-    metalness: 0.08,
+    color: style.slabColor ?? 0xdad7cf,
+    roughness: 0.82,
+    metalness: 0.06,
   });
   const treadMat = new THREE.MeshStandardMaterial({
-    color: 0x3f4a59,
-    roughness: 0.72,
-    metalness: 0.25,
+    color: 0x8492a6,
+    roughness: 0.68,
+    metalness: 0.22,
   });
   const steelMat = new THREE.MeshStandardMaterial({
-    color: style.frameColor ?? 0x1e293b,
-    roughness: 0.38,
-    metalness: 0.82,
+    color: style.frameColor ?? 0x4a5a6e,
+    roughness: 0.40,
+    metalness: 0.46,
   });
   const safetyLightMat = new THREE.MeshStandardMaterial({
     color: 0xfef08a,
@@ -96,34 +98,40 @@ export function createStairwellModule(floorCount, style = {}) {
     { mat: safetyLightMat, dayEmissive: 0.35, nightEmissive: 1.5 },
   ];
 
-  // Corner steel structural posts running the entire shaft height
+  // Corner steel structural posts running the entire shaft height above floor-0 slab
   const postOffset = half - 0.12;
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
       group.add(
-        makeBox(0.14, totalHeight, 0.14, steelMat, sx * postOffset, totalHeight * 0.5, sz * postOffset, 'stair_post'),
+        makeBox(0.14, totalHeight, 0.14, steelMat, sx * postOffset, baseOffsetY + totalHeight * 0.5, sz * postOffset, 'stair_post'),
       );
     }
   }
 
-  // Semi-open architectural enclosure back wall + side guard panels (leaving interior doorway clear)
-  const backWall = makeBox(size, totalHeight, 0.1, concreteMat, 0, totalHeight * 0.5, -half + 0.05, 'stair_back_wall');
+  // Semi-open architectural enclosure back wall (leaving interior doorway clear)
+  const backWall = makeBox(size, totalHeight, 0.1, concreteMat, 0, baseOffsetY + totalHeight * 0.5, -half + 0.05, 'stair_back_wall');
   group.add(backWall);
 
   // Side transparent-ish safety rails/slats per floor so cutaway view reveals the stairs clearly
   const flightsCount = Math.max(1, floorCount - 1);
   const stepsPerHalfFlight = 6;
   const halfRise = fh * 0.5;
-  const runLength = size - 0.9; // leaves space for front & mid landings
+  const runLength = Math.max(1.0, size - 1.62); // cleanly spans strictly between front & mid landings (0 overlap!)
   const stepRise = halfRise / stepsPerHalfFlight;
   const stepRun = runLength / stepsPerHalfFlight;
   const flightWidth = (size - 0.42) * 0.5;
 
   for (let f = 0; f < floorCount; f++) {
-    const baseY = f * fh;
+    const baseY = f * fh + baseOffsetY;
 
-    // Floor entry landing strip on +Z side (aligns flush with floor slab)
-    group.add(makeBox(size - 0.16, 0.14, 0.72, concreteMat, 0, baseY - 0.07, half - 0.42, `stair_landing_f${f}`));
+    // Floor entry landing strip on +Z side:
+    // On f===0 sit as a crisp 16mm threshold plate ON TOP of the solid ground slab (zero coplanar overlap!);
+    // On upper floors sit flush inside the open slab cutout.
+    if (f === 0) {
+      group.add(makeBox(size - 0.2, 0.016, 0.72, treadMat, 0, baseY + 0.008, half - 0.42, 'stair_landing_f0'));
+    } else {
+      group.add(makeBox(size - 0.2, 0.14, 0.72, concreteMat, 0, baseY - 0.07, half - 0.42, `stair_landing_f${f}`));
+    }
 
     // Interior warm safety wall light strip on back wall
     const lightStrip = makeBox(0.85, 0.1, 0.06, safetyLightMat, 0, baseY + fh * 0.68, -half + 0.13, `stair_light_f${f}`);
@@ -139,22 +147,22 @@ export function createStairwellModule(floorCount, style = {}) {
       const midY = baseY + halfRise;
       group.add(makeBox(size - 0.2, 0.14, 0.72, concreteMat, 0, midY - 0.07, -half + 0.44, `stair_mid_landing_f${f}`));
 
-      // Lower half-flight: rises from +Z toward -Z on the left (-X) lane
+      // Lower half-flight: rises from +Z toward -Z on the left (-X) lane strictly between landings
       const leftLaneX = -flightWidth * 0.5 - 0.06;
-      const startZ1 = half - 0.78;
+      const startZ1 = runLength * 0.5;
       for (let s = 0; s < stepsPerHalfFlight; s++) {
         const sy = baseY + (s + 0.5) * stepRise;
         const sz = startZ1 - (s + 0.5) * stepRun;
-        group.add(makeBox(flightWidth, stepRise, stepRun + 0.04, treadMat, leftLaneX, sy, sz, `stair_step_a_${f}_${s}`));
+        group.add(makeBox(flightWidth, stepRise, stepRun, treadMat, leftLaneX, sy, sz, `stair_step_a_${f}_${s}`));
       }
 
-      // Upper half-flight: switches back from -Z toward +Z on the right (+X) lane
+      // Upper half-flight: switches back from -Z toward +Z on the right (+X) lane strictly between landings
       const rightLaneX = flightWidth * 0.5 + 0.06;
-      const startZ2 = -half + 0.82;
+      const startZ2 = -runLength * 0.5;
       for (let s = 0; s < stepsPerHalfFlight; s++) {
         const sy = midY + (s + 0.5) * stepRise;
         const sz = startZ2 + (s + 0.5) * stepRun;
-        group.add(makeBox(flightWidth, stepRise, stepRun + 0.04, treadMat, rightLaneX, sy, sz, `stair_step_b_${f}_${s}`));
+        group.add(makeBox(flightWidth, stepRise, stepRun, treadMat, rightLaneX, sy, sz, `stair_step_b_${f}_${s}`));
       }
 
       // Central sloped steel handrails for lower & upper flights
@@ -208,32 +216,33 @@ export function createElevatorModule(floorCount, style = {}) {
   const fh = SIM_CONFIG.FLOOR_HEIGHT;
   const size = CORE_FOOTPRINT;
   const half = size * 0.5;
+  const baseOffsetY = style.slabTopOffset ?? BUILDING_FLOOR_SURFACE_OFFSET;
   const totalHeight = Math.max(1, floorCount) * fh;
   const group = new THREE.Group();
   group.name = 'module_elevator';
   group.userData.moduleType = MODULE_TYPES.ELEVATOR;
 
   const railMat = new THREE.MeshStandardMaterial({
-    color: 0x94a3b8,
-    roughness: 0.3,
-    metalness: 0.88,
+    color: 0xcbd5e1,
+    roughness: 0.32,
+    metalness: 0.54,
   });
   const frameMat = new THREE.MeshStandardMaterial({
-    color: style.frameColor ?? 0x1e293b,
-    roughness: 0.4,
-    metalness: 0.8,
+    color: style.frameColor ?? 0x4a5a6e,
+    roughness: 0.42,
+    metalness: 0.48,
   });
   const shaftGlassMat = new THREE.MeshStandardMaterial({
-    color: style.glassColor ?? 0x60a5fa,
+    color: style.glassColor ?? 0x9bd0fc,
     roughness: 0.14,
-    metalness: 0.25,
+    metalness: 0.22,
     transparent: true,
-    opacity: 0.28,
+    opacity: 0.30,
   });
   const doorMat = new THREE.MeshStandardMaterial({
-    color: 0x475569,
-    roughness: 0.32,
-    metalness: 0.75,
+    color: 0x9aa8b8,
+    roughness: 0.34,
+    metalness: 0.46,
   });
   const doorGlowMat = new THREE.MeshStandardMaterial({
     color: style.accentNeon ?? 0x38bdf8,
@@ -257,19 +266,19 @@ export function createElevatorModule(floorCount, style = {}) {
   const cOff = half - 0.11;
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
-      group.add(makeBox(0.14, totalHeight, 0.14, frameMat, sx * cOff, totalHeight * 0.5, sz * cOff, 'elev_column'));
+      group.add(makeBox(0.14, totalHeight, 0.14, frameMat, sx * cOff, baseOffsetY + totalHeight * 0.5, sz * cOff, 'elev_column'));
     }
   }
 
   // Twin vertical precision steel guide rails + rear counterweight track
-  group.add(makeBox(0.08, totalHeight, 0.1, railMat, -half + 0.22, totalHeight * 0.5, 0, 'elev_rail_l'));
-  group.add(makeBox(0.08, totalHeight, 0.1, railMat, half - 0.22, totalHeight * 0.5, 0, 'elev_rail_r'));
-  group.add(makeBox(0.24, totalHeight, 0.06, railMat, 0, totalHeight * 0.5, -half + 0.18, 'elev_counterweight_track'));
+  group.add(makeBox(0.08, totalHeight, 0.1, railMat, -half + 0.22, baseOffsetY + totalHeight * 0.5, 0, 'elev_rail_l'));
+  group.add(makeBox(0.08, totalHeight, 0.1, railMat, half - 0.22, baseOffsetY + totalHeight * 0.5, 0, 'elev_rail_r'));
+  group.add(makeBox(0.24, totalHeight, 0.06, railMat, 0, baseOffsetY + totalHeight * 0.5, -half + 0.18, 'elev_counterweight_track'));
 
   // Tinted glass shaft walls on 3 sides (back, left, right)
-  const glassBack = makeBox(size - 0.26, totalHeight, 0.05, shaftGlassMat, 0, totalHeight * 0.5, -half + 0.08, 'elev_glass_back');
-  const glassLeft = makeBox(0.05, totalHeight, size - 0.26, shaftGlassMat, -half + 0.08, totalHeight * 0.5, 0, 'elev_glass_l');
-  const glassRight = makeBox(0.05, totalHeight, size - 0.26, shaftGlassMat, half - 0.08, totalHeight * 0.5, 0, 'elev_glass_r');
+  const glassBack = makeBox(size - 0.26, totalHeight, 0.05, shaftGlassMat, 0, baseOffsetY + totalHeight * 0.5, -half + 0.08, 'elev_glass_back');
+  const glassLeft = makeBox(0.05, totalHeight, size - 0.26, shaftGlassMat, -half + 0.08, baseOffsetY + totalHeight * 0.5, 0, 'elev_glass_l');
+  const glassRight = makeBox(0.05, totalHeight, size - 0.26, shaftGlassMat, half - 0.08, baseOffsetY + totalHeight * 0.5, 0, 'elev_glass_r');
   glassBack.castShadow = false;
   glassLeft.castShadow = false;
   glassRight.castShadow = false;
@@ -278,7 +287,7 @@ export function createElevatorModule(floorCount, style = {}) {
   // Illuminated landing doors & floor indicator bar at every floor (+Z front face)
   const doorLights = [];
   for (let f = 0; f < floorCount; f++) {
-    const fy = f * fh;
+    const fy = f * fh + baseOffsetY;
     // Transom & perimeter door frame
     group.add(makeBox(size - 0.18, 0.18, 0.14, frameMat, 0, fy + 2.48, half - 0.08, `elev_header_f${f}`));
     // Twin sliding metallic doors (semi-recessed)
@@ -309,11 +318,11 @@ export function createElevatorModule(floorCount, style = {}) {
     bar.castShadow = false;
     cab.add(bar);
   }
-  cab.position.set(0, 0.05, 0);
+  cab.position.set(0, baseOffsetY + 0.05, 0);
   group.add(cab);
 
-  // Rooftop elevator hoist motor housing
-  group.add(makeBox(size * 0.72, 0.55, size * 0.72, frameMat, 0, totalHeight + 0.28, 0, 'elev_motor_cap'));
+  // Rooftop elevator hoist motor housing (sits cleanly atop roof deck at baseOffsetY + totalHeight + 0.24)
+  group.add(makeBox(size * 0.72, 0.55, size * 0.72, frameMat, 0, baseOffsetY + totalHeight + 0.24 + 0.275, 0, 'elev_motor_cap'));
 
   if (style.corner === 'sw' || style.corner === 'se') {
     group.rotation.y = Math.PI;
@@ -346,17 +355,19 @@ export function createFloorSlabModule(width, depth, coreCutouts = [], style = {}
   const halfW = width * 0.5;
   const halfD = depth * 0.5;
   const fh = SIM_CONFIG.FLOOR_HEIGHT;
+  const topY = style.slabTopOffset ?? BUILDING_FLOOR_SURFACE_OFFSET;
+  const slabThickness = style.slabThickness ?? SLAB_THICKNESS;
 
   const slabMat = new THREE.MeshStandardMaterial({
-    color: style.slabColor ?? 0x64748b,
+    color: style.slabColor ?? 0xdad7cf,
     map: style.floorTexture || null,
-    roughness: 0.78,
-    metalness: 0.1,
+    roughness: 0.76,
+    metalness: 0.08,
   });
   const beamMat = new THREE.MeshStandardMaterial({
-    color: style.frameColor ?? 0x1e293b,
-    roughness: 0.48,
-    metalness: 0.65,
+    color: style.frameColor ?? 0x4a5a6e,
+    roughness: 0.46,
+    metalness: 0.42,
   });
 
   // Normalize cutouts to [minX, maxX, minZ, maxZ] clamped within slab bounds
@@ -407,33 +418,37 @@ export function createFloorSlabModule(width, depth, coreCutouts = [], style = {}
         continue;
       }
 
-      // Top walking surface rests cleanly at local Y = 0
-      const piece = makeBox(cw, SLAB_THICKNESS, cd, slabMat, cx, -SLAB_THICKNESS * 0.5, cz, `slab_cell_${ix}_${iz}`);
+      // Top walking surface rests cleanly at local Y = topY (e.g. world 0.310 on floor 0!)
+      const piece = makeBox(cw, slabThickness, cd, slabMat, cx, topY - slabThickness * 0.5, cz, `slab_cell_${ix}_${iz}`);
+      piece.userData.isBuildingFloorSlab = true;
       group.add(piece);
       solidCells++;
     }
   }
 
-  // Structural perimeter fascia beams framing the slab edge
-  const beamH = 0.28;
-  const beamT = 0.22;
-  group.add(makeBox(width + 0.08, beamH, beamT, beamMat, 0, -beamH * 0.5, -halfD + beamT * 0.5, 'beam_north'));
-  group.add(makeBox(width + 0.08, beamH, beamT, beamMat, 0, -beamH * 0.5, halfD - beamT * 0.5, 'beam_south'));
-  group.add(makeBox(beamT, beamH, depth, beamMat, -halfW + beamT * 0.5, -beamH * 0.5, 0, 'beam_west'));
-  group.add(makeBox(beamT, beamH, depth, beamMat, halfW - beamT * 0.5, -beamH * 0.5, 0, 'beam_east'));
+  // Structural perimeter fascia beams mounted flush OUTSIDE the slab edge (zero coplanar overlap with slab or corners!)
+  const beamH = Math.min(0.22, slabThickness);
+  const beamT = 0.12;
+  const beamTopY = topY - 0.012; // 12mm architectural reveal below slab walking surface
+  const beamCy = beamTopY - beamH * 0.5;
+  group.add(makeBox(width, beamH, beamT, beamMat, 0, beamCy, -halfD - beamT * 0.5, 'beam_north'));
+  group.add(makeBox(width, beamH, beamT, beamMat, 0, beamCy, halfD + beamT * 0.5, 'beam_south'));
+  group.add(makeBox(beamT, beamH, depth, beamMat, -halfW - beamT * 0.5, beamCy, 0, 'beam_west'));
+  group.add(makeBox(beamT, beamH, depth, beamMat, halfW + beamT * 0.5, beamCy, 0, 'beam_east'));
 
-  // 4 Structural corner columns rising from local Y = 0 to floor height
+  // 4 Structural corner columns rising cleanly from topY up to underside of upper slab
   const colSize = 0.34;
+  const colH = fh - SLAB_THICKNESS;
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
       group.add(
         makeBox(
           colSize,
-          fh,
+          colH,
           colSize,
           beamMat,
           sx * (halfW - colSize * 0.5),
-          fh * 0.5,
+          topY + colH * 0.5,
           sz * (halfD - colSize * 0.5),
           'slab_corner_col',
         ),
@@ -441,16 +456,16 @@ export function createFloorSlabModule(width, depth, coreCutouts = [], style = {}
     }
   }
 
-  // Cutout safety curb borders around stairwell/elevator openings
+  // Cutout safety curb borders around stairwell/elevator openings (strictly non-overlapping at corners!)
   for (const r of rects) {
     const rw = r.maxX - r.minX;
     const rd = r.maxZ - r.minZ;
     const rx = (r.minX + r.maxX) * 0.5;
     const rz = (r.minZ + r.maxZ) * 0.5;
-    group.add(makeBox(rw + 0.14, 0.08, 0.08, beamMat, rx, 0.02, r.minZ, 'cutout_trim_n'));
-    group.add(makeBox(rw + 0.14, 0.08, 0.08, beamMat, rx, 0.02, r.maxZ, 'cutout_trim_s'));
-    group.add(makeBox(0.08, 0.08, rd + 0.14, beamMat, r.minX, 0.02, rz, 'cutout_trim_w'));
-    group.add(makeBox(0.08, 0.08, rd + 0.14, beamMat, r.maxX, 0.02, rz, 'cutout_trim_e'));
+    group.add(makeBox(rw, 0.04, 0.08, beamMat, rx, topY + 0.02, r.minZ - 0.04, 'cutout_trim_n'));
+    group.add(makeBox(rw, 0.04, 0.08, beamMat, rx, topY + 0.02, r.maxZ + 0.04, 'cutout_trim_s'));
+    group.add(makeBox(0.08, 0.04, rd, beamMat, r.minX - 0.04, topY + 0.02, rz, 'cutout_trim_w'));
+    group.add(makeBox(0.08, 0.04, rd, beamMat, r.maxX + 0.04, topY + 0.02, rz, 'cutout_trim_e'));
   }
 
   return {
@@ -477,23 +492,24 @@ export function createFacadeWallModule(side, width, height, floorType = 'standar
   group.userData.floorType = floorType;
 
   const spandrelMat = new THREE.MeshStandardMaterial({
-    color: style.wallColor ?? 0x526071,
-    roughness: 0.78,
-    metalness: 0.14,
+    color: style.wallColor ?? 0xd0d9e3,
+    map: style.concreteTexture || null,
+    roughness: 0.74,
+    metalness: 0.10,
   });
   const mullionMat = new THREE.MeshStandardMaterial({
-    color: style.frameColor ?? 0x1e293b,
-    roughness: 0.4,
-    metalness: 0.72,
+    color: style.frameColor ?? 0x4a5a6e,
+    roughness: 0.42,
+    metalness: 0.44,
   });
   const windowMat = new THREE.MeshStandardMaterial({
-    color: style.glassColor ?? 0x93c5fd,
+    color: style.glassColor ?? 0x9bd0fc,
     emissive: style.windowGlowColor ?? 0xffe8a3,
     emissiveIntensity: 0.05,
-    roughness: 0.15,
-    metalness: 0.25,
+    roughness: 0.14,
+    metalness: 0.22,
     transparent: true,
-    opacity: 0.56,
+    opacity: 0.52,
   });
   const trimNeonMat = new THREE.MeshStandardMaterial({
     color: style.accentNeon ?? 0x38bdf8,
@@ -647,20 +663,21 @@ export function createRoomModule(roomType, width, depth, height, sharedMats = cr
   const emissiveMeshes = [];
 
   // Subtle floor zone carpet/inlay marking each room's function clearly in cutaway view
+  // Rests strictly above floor slab top (y = 0..0.016) so zero Z-fighting with slab!
   const addFloorZonePad = (colorHex, scaleX = 0.84, scaleZ = 0.8) => {
     const padMat = new THREE.MeshStandardMaterial({
       color: colorHex,
-      roughness: 0.82,
-      metalness: 0.08,
+      roughness: 0.80,
+      metalness: 0.06,
     });
-    const pad = makeBox(rw * scaleX, 0.03, rd * scaleZ, padMat, 0, 0.015, 0, 'room_floor_pad');
+    const pad = makeBox(rw * scaleX, 0.016, rd * scaleZ, padMat, 0, 0.008, 0, 'room_floor_pad');
     pad.castShadow = false;
     group.add(pad);
   };
 
   switch (roomType) {
     case MODULE_TYPES.ROOM_LOBBY: {
-      addFloorZonePad(0x334155);
+      addFloorZonePad(0x9aa8b8);
       // Reception desk (L-shaped along rear-left edge)
       group.add(makeBox(1.8, 1.02, 0.62, mats.whiteEnamel, -hw + 1.15, 0.51, -hd + 0.65, 'lobby_desk_main'));
       group.add(makeBox(1.88, 0.08, 0.72, mats.darkSteel, -hw + 1.15, 1.05, -hd + 0.65, 'lobby_desk_top'));
@@ -691,7 +708,7 @@ export function createRoomModule(roomType, width, depth, height, sharedMats = cr
     }
 
     case MODULE_TYPES.ROOM_OFFICE: {
-      addFloorZonePad(0x3f4c5e);
+      addFloorZonePad(0xa5b4c4);
       // Tactical desk/cover partitions arranged around left & right flanks (center clear!)
       for (const sx of [-1, 1]) {
         const dx = sx * (hw - 0.95);
@@ -709,7 +726,7 @@ export function createRoomModule(roomType, width, depth, height, sharedMats = cr
     }
 
     case MODULE_TYPES.ROOM_SHOP: {
-      addFloorZonePad(0x28384d);
+      addFloorZonePad(0x89a8c9);
       // Glass-top glowing display counter along back edge
       group.add(makeBox(2.2, 0.88, 0.68, mats.whiteEnamel, -0.35, 0.44, -hd + 0.68, 'shop_counter_base'));
       group.add(makeBox(2.14, 0.28, 0.62, mats.glassClear, -0.35, 1.02, -hd + 0.68, 'shop_counter_glass'));
@@ -737,7 +754,7 @@ export function createRoomModule(roomType, width, depth, height, sharedMats = cr
     }
 
     case MODULE_TYPES.ROOM_WORKSHOP: {
-      addFloorZonePad(0x403833);
+      addFloorZonePad(0xa89b8e);
       // Heavy industrial CNC / forge workbench along rear edge
       group.add(makeBox(2.1, 0.92, 0.82, mats.industrialSteel, -0.3, 0.46, -hd + 0.72, 'workshop_bench'));
       group.add(makeBox(0.72, 0.65, 0.55, mats.darkSteel, -0.85, 1.24, -hd + 0.7, 'workshop_cnc_hood'));
@@ -771,7 +788,7 @@ export function createRoomModule(roomType, width, depth, height, sharedMats = cr
     }
 
     case MODULE_TYPES.ROOM_BLACKMARKET: {
-      addFloorZonePad(0x281c36);
+      addFloorZonePad(0x6b5882);
       // Clandestine neon stall along back wall with angled awning
       group.add(makeBox(2.2, 0.96, 0.68, mats.darkSteel, -0.25, 0.48, -hd + 0.68, 'bm_stall_counter'));
       const awning = makeBox(2.35, 0.1, 0.96, mats.curtainDark, -0.25, 2.28, -hd + 0.82, 'bm_stall_awning');
@@ -798,13 +815,13 @@ export function createRoomModule(roomType, width, depth, height, sharedMats = cr
     }
 
     case MODULE_TYPES.ROOM_TRAINING: {
-      addFloorZonePad(0x1f3652);
-      // Bordered sparring ring mat flush on floor (walkable!)
+      addFloorZonePad(0x7c9ec2);
+      // Bordered sparring ring mat sitting cleanly above room_floor_pad (top 0.016 -> mat top 0.040, trim outside mat)
       const matW = Math.min(2.6, rw * 0.56);
       const matD = Math.min(2.2, rd * 0.54);
-      group.add(makeBox(matW, 0.05, matD, mats.matCanvas, 0, 0.035, 0.15, 'training_mat'));
-      group.add(makeBox(matW + 0.14, 0.04, 0.08, mats.glowAmber, 0, 0.04, 0.15 - matD * 0.5, 'mat_trim_n'));
-      group.add(makeBox(matW + 0.14, 0.04, 0.08, mats.glowAmber, 0, 0.04, 0.15 + matD * 0.5, 'mat_trim_s'));
+      group.add(makeBox(matW, 0.024, matD, mats.matCanvas, 0, 0.028, 0.15, 'training_mat'));
+      group.add(makeBox(matW + 0.14, 0.032, 0.08, mats.glowAmber, 0, 0.032, 0.15 - matD * 0.5 - 0.045, 'mat_trim_n'));
+      group.add(makeBox(matW + 0.14, 0.032, 0.08, mats.glowAmber, 0, 0.032, 0.15 + matD * 0.5 + 0.045, 'mat_trim_s'));
 
       // Tactical target dummies along back edge
       for (const tx of [-1.05, 0, 1.05]) {
@@ -859,25 +876,25 @@ export function createRoomModule(roomType, width, depth, height, sharedMats = cr
     }
 
     case MODULE_TYPES.ROOM_SNIPER_DECK: {
-      addFloorZonePad(0x3b4252);
+      addFloorZonePad(0x8c97a8);
       // Reinforced concrete & sandbag parapet firing cover along front/perimeter edge
       const coverZ = hd - 0.55;
-      group.add(makeBox(rw * 0.78, 0.82, 0.46, mats.concrete, 0, 0.41, coverZ, 'sniper_concrete_parapet'));
+      group.add(makeBox(rw * 0.78, 0.82, 0.46, mats.concrete, 0, 0.41 + 0.016, coverZ, 'sniper_concrete_parapet'));
       for (let i = -2; i <= 2; i++) {
         const bx = i * 0.52;
         if (Math.abs(bx) > hw - 0.45) continue;
-        group.add(makeBox(0.46, 0.24, 0.34, mats.sandbag, bx, 0.94, coverZ, `sniper_sandbag_${i}`));
+        group.add(makeBox(0.46, 0.24, 0.34, mats.sandbag, bx, 0.94 + 0.016, coverZ, `sniper_sandbag_${i}`));
       }
 
-      // Elevated wooden/steel sniper vantage duckboard behind parapet
-      group.add(makeBox(rw * 0.65, 0.12, 1.35, mats.industrialSteel, 0, 0.06, coverZ - 0.95, 'sniper_platform'));
+      // Elevated wooden/steel sniper vantage duckboard behind parapet (rests cleanly above room_floor_pad)
+      group.add(makeBox(rw * 0.65, 0.10, 1.35, mats.industrialSteel, 0, 0.066, coverZ - 0.95, 'sniper_platform'));
 
       // Spotting scope on tripod
       const scopeX = hw - 0.78;
       const scopeZ = coverZ - 0.65;
       for (let leg = 0; leg < 3; leg++) {
         const a = (leg * Math.PI * 2) / 3;
-        const tripodLeg = makeCyl(0.025, 0.025, 1.15, 6, mats.darkSteel, scopeX + Math.cos(a) * 0.16, 0.56, scopeZ + Math.sin(a) * 0.16, `tripod_leg_${leg}`);
+        const tripodLeg = makeCyl(0.025, 0.025, 1.15, 6, mats.darkSteel, scopeX + Math.cos(a) * 0.16, 0.56 + 0.016, scopeZ + Math.sin(a) * 0.16, `tripod_leg_${leg}`);
         tripodLeg.rotation.z = -Math.cos(a) * 0.25;
         tripodLeg.rotation.x = Math.sin(a) * 0.25;
         group.add(tripodLeg);
@@ -890,16 +907,16 @@ export function createRoomModule(roomType, width, depth, height, sharedMats = cr
       group.add(lens);
       emissiveMeshes.push(lens);
 
-      // Amber vantage sightline light strips along floor
-      const stripL = makeBox(0.1, 0.04, rd * 0.65, mats.glowAmber, -hw + 0.45, 0.03, 0, 'sniper_vantage_l');
-      const stripR = makeBox(0.1, 0.04, rd * 0.65, mats.glowAmber, hw - 0.45, 0.03, 0, 'sniper_vantage_r');
+      // Amber vantage sightline light strips along floor (clear of sniper_platform)
+      const stripL = makeBox(0.1, 0.02, rd * 0.65, mats.glowAmber, -hw + 0.35, 0.026, 0, 'sniper_vantage_l');
+      const stripR = makeBox(0.1, 0.02, rd * 0.65, mats.glowAmber, hw - 0.35, 0.026, 0, 'sniper_vantage_r');
       group.add(stripL, stripR);
       emissiveMeshes.push(stripL, stripR);
       break;
     }
 
     case MODULE_TYPES.ROOM_CONTROL: {
-      addFloorZonePad(0x1e293b);
+      addFloorZonePad(0x6c809c);
       // Dynamic owner-colored materials (cloned per control room so setOwner only changes THIS building!)
       const ownerGlowMat = new THREE.MeshStandardMaterial({
         color: 0x94a3b8,
@@ -914,15 +931,19 @@ export function createRoomModule(roomType, width, depth, height, sharedMats = cr
         emissiveIntensity: 0.85,
         transparent: true,
         opacity: 0.42,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
         side: THREE.DoubleSide,
       });
       ownerMaterials = [ownerGlowMat, ownerHaloMat];
 
-      // Octagonal capture dais & perimeter ring
-      group.add(makeCyl(1.18, 1.32, 0.16, 8, mats.darkSteel, 0, 0.08, -0.35, 'control_dais'));
-      const ring = new THREE.Mesh(new THREE.RingGeometry(1.18, 1.36, 24), ownerHaloMat);
+      // Octagonal capture dais & perimeter ring (strictly outside dais base radius, above floor pad)
+      group.add(makeCyl(1.14, 1.26, 0.14, 8, mats.darkSteel, 0, 0.086, -0.35, 'control_dais'));
+      const ring = new THREE.Mesh(new THREE.RingGeometry(1.30, 1.48, 24), ownerHaloMat);
       ring.rotation.x = -Math.PI * 0.5;
-      ring.position.set(0, 0.05, -0.35);
+      ring.position.set(0, 0.024, -0.35);
       ring.name = 'control_capture_ring';
       group.add(ring);
 
@@ -986,23 +1007,23 @@ export function createRoofModule(width, depth, hasSniperTop = false, ownerColor 
   const hd = depth * 0.5;
 
   const roofDeckMat = new THREE.MeshStandardMaterial({
-    color: style.slabColor ?? 0x475569,
-    roughness: 0.88,
-    metalness: 0.08,
+    color: style.slabColor ?? 0xdad7cf,
+    roughness: 0.84,
+    metalness: 0.06,
   });
   const parapetMat = new THREE.MeshStandardMaterial({
-    color: style.wallColor ?? 0x526071,
-    roughness: 0.8,
-    metalness: 0.14,
+    color: style.wallColor ?? 0xd0d9e3,
+    roughness: 0.76,
+    metalness: 0.10,
   });
   const steelMat = new THREE.MeshStandardMaterial({
-    color: style.frameColor ?? 0x263240,
+    color: style.frameColor ?? 0x4a5a6e,
     roughness: 0.42,
-    metalness: 0.78,
+    metalness: 0.46,
   });
   const sandbagMat = new THREE.MeshStandardMaterial({
-    color: 0x9b8b6b,
-    roughness: 0.92,
+    color: 0xc2b293,
+    roughness: 0.90,
   });
   const aviationRedMat = new THREE.MeshStandardMaterial({
     color: 0xff3b5c,
@@ -1034,57 +1055,59 @@ export function createRoofModule(width, depth, hasSniperTop = false, ownerColor 
     side: THREE.DoubleSide,
   });
 
-  // Main watertight roof deck
+  // Main watertight roof deck (local y = 0..0.24)
   group.add(makeBox(width, 0.24, depth, roofDeckMat, 0, 0.12, 0, 'roof_deck'));
 
-  // Perimeter parapet walls (slightly taller & sandbag-lined if sniper top!)
+  // Perimeter parapet walls seated cleanly ON TOP of roof deck (y = 0.24..0.24+pH), zero corner overlap!
   const pH = hasSniperTop ? 1.1 : 0.78;
   const pT = 0.26;
-  group.add(makeBox(width + 0.08, pH, pT, parapetMat, 0, pH * 0.5 + 0.18, -hd + pT * 0.5, 'parapet_n'));
-  group.add(makeBox(width + 0.08, pH, pT, parapetMat, 0, pH * 0.5 + 0.18, hd - pT * 0.5, 'parapet_s'));
-  group.add(makeBox(pT, pH, depth, parapetMat, -hw + pT * 0.5, pH * 0.5 + 0.18, 0, 'parapet_w'));
-  group.add(makeBox(pT, pH, depth, parapetMat, hw - pT * 0.5, pH * 0.5 + 0.18, 0, 'parapet_e'));
+  const pCy = 0.24 + pH * 0.5;
+  group.add(makeBox(width, pH, pT, parapetMat, 0, pCy, -hd + pT * 0.5, 'parapet_n'));
+  group.add(makeBox(width, pH, pT, parapetMat, 0, pCy, hd - pT * 0.5, 'parapet_s'));
+  group.add(makeBox(pT, pH, Math.max(0.2, depth - 2 * pT), parapetMat, -hw + pT * 0.5, pCy, 0, 'parapet_w'));
+  group.add(makeBox(pT, pH, Math.max(0.2, depth - 2 * pT), parapetMat, hw - pT * 0.5, pCy, 0, 'parapet_e'));
 
-  // Glowing faction perimeter crown trim
-  group.add(makeBox(width + 0.16, 0.1, 0.08, beaconMat, 0, pH + 0.22, -hd, 'roof_trim_n'));
-  group.add(makeBox(width + 0.16, 0.1, 0.08, beaconMat, 0, pH + 0.22, hd, 'roof_trim_s'));
-  group.add(makeBox(0.08, 0.1, depth + 0.16, beaconMat, -hw, pH + 0.22, 0, 'roof_trim_w'));
-  group.add(makeBox(0.08, 0.1, depth + 0.16, beaconMat, hw, pH + 0.22, 0, 'roof_trim_e'));
+  // Glowing faction perimeter crown trim (strictly disjoint at corners!)
+  const trimCy = 0.24 + pH + 0.04;
+  group.add(makeBox(width + 0.16, 0.08, 0.08, beaconMat, 0, trimCy, -hd - 0.04, 'roof_trim_n'));
+  group.add(makeBox(width + 0.16, 0.08, 0.08, beaconMat, 0, trimCy, hd + 0.04, 'roof_trim_s'));
+  group.add(makeBox(0.08, 0.08, depth, beaconMat, -hw - 0.04, trimCy, 0, 'roof_trim_w'));
+  group.add(makeBox(0.08, 0.08, depth, beaconMat, hw + 0.04, trimCy, 0, 'roof_trim_e'));
 
-  // Rooftop HVAC chiller units
+  // Rooftop HVAC chiller units (seated cleanly atop roof_deck y=0.24)
   const hvacX = -hw + 2.6;
   const hvacZ = -hd + 2.2;
-  group.add(makeBox(2.2, 0.95, 1.45, steelMat, hvacX, 0.72, hvacZ, 'roof_hvac_1'));
-  group.add(makeCyl(0.45, 0.45, 0.12, 12, parapetMat, hvacX - 0.45, 1.24, hvacZ, 'hvac_fan_1'));
-  group.add(makeCyl(0.45, 0.45, 0.12, 12, parapetMat, hvacX + 0.45, 1.24, hvacZ, 'hvac_fan_2'));
+  group.add(makeBox(2.2, 0.95, 1.45, steelMat, hvacX, 0.24 + 0.475, hvacZ, 'roof_hvac_1'));
+  group.add(makeCyl(0.45, 0.45, 0.12, 12, parapetMat, hvacX - 0.45, 0.24 + 0.95 + 0.06, hvacZ, 'hvac_fan_1'));
+  group.add(makeCyl(0.45, 0.45, 0.12, 12, parapetMat, hvacX + 0.45, 0.24 + 0.95 + 0.06, hvacZ, 'hvac_fan_2'));
 
   // Pressurized cylindrical water tank on steel stilts
   const tankX = hw - 2.3;
   const tankZ = -hd + 2.2;
   for (const sx of [-0.5, 0.5]) {
     for (const sz of [-0.5, 0.5]) {
-      group.add(makeBox(0.12, 0.9, 0.12, steelMat, tankX + sx, 0.68, tankZ + sz, 'tank_leg'));
+      group.add(makeBox(0.12, 0.9, 0.12, steelMat, tankX + sx, 0.24 + 0.45, tankZ + sz, 'tank_leg'));
     }
   }
-  group.add(makeCyl(0.88, 0.88, 1.55, 14, parapetMat, tankX, 1.85, tankZ, 'roof_water_tank'));
-  group.add(makeCyl(0.08, 0.92, 0.48, 14, steelMat, tankX, 2.86, tankZ, 'roof_water_tank_cap'));
+  group.add(makeCyl(0.88, 0.88, 1.55, 14, parapetMat, tankX, 0.24 + 0.9 + 0.775, tankZ, 'roof_water_tank'));
+  group.add(makeCyl(0.08, 0.92, 0.48, 14, steelMat, tankX, 0.24 + 0.9 + 1.55 + 0.24, tankZ, 'roof_water_tank_cap'));
 
   // Communications antenna mast with blinking red aviation light
   const mastX = hw - 1.6;
   const mastZ = hd - 1.8;
-  group.add(makeCyl(0.06, 0.14, 4.4, 8, steelMat, mastX, 2.4, mastZ, 'roof_comms_mast'));
+  group.add(makeCyl(0.06, 0.14, 4.4, 8, steelMat, mastX, 0.24 + 2.2, mastZ, 'roof_comms_mast'));
   group.add(makeBox(1.2, 0.06, 0.06, steelMat, mastX, 3.6, mastZ, 'comms_crossbar_1'));
   group.add(makeBox(0.06, 0.06, 0.9, steelMat, mastX, 4.05, mastZ, 'comms_crossbar_2'));
   const aviationLight = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), aviationRedMat);
-  aviationLight.position.set(mastX, 4.65, mastZ);
+  aviationLight.position.set(mastX, 4.72, mastZ);
   aviationLight.name = 'roof_aviation_light';
   group.add(aviationLight);
 
   // Sniper top rooftop sandbag nest & elevated spotter pad
   if (hasSniperTop) {
-    group.add(makeBox(3.4, 0.22, 1.8, steelMat, 0, 0.34, hd - 2.1, 'roof_sniper_pad'));
+    group.add(makeBox(3.4, 0.18, 1.8, steelMat, 0, 0.24 + 0.09, hd - 2.1, 'roof_sniper_pad'));
     for (let i = -2; i <= 2; i++) {
-      group.add(makeBox(0.56, 0.28, 0.36, sandbagMat, i * 0.62, pH + 0.32, hd - 0.3, `roof_sandbag_${i}`));
+      group.add(makeBox(0.56, 0.28, 0.36, sandbagMat, i * 0.62, 0.24 + pH + 0.14, hd - 0.3, `roof_sandbag_${i}`));
     }
   }
 
@@ -1142,6 +1165,8 @@ export class ModularBuildingInstance {
     this.style = {
       ...getZoneArchitecturalStyle(recipe.zone),
       floorTexture: textures?.interiorFloor || null,
+      concreteTexture: textures?.concrete || null,
+      slabTopOffset: BUILDING_FLOOR_SURFACE_OFFSET,
     };
 
     this.group = new THREE.Group();
@@ -1183,15 +1208,9 @@ export class ModularBuildingInstance {
     const hw = r.width * 0.5;
     const hd = r.depth * 0.5;
 
-    // Ground plinth connecting ground (y=0) smoothly up to sidewalk/floor-0 level (y=SIDEWALK_Y)
-    const plinthMat = new THREE.MeshStandardMaterial({
-      color: 0x475569,
-      map: textures?.concrete || null,
-      roughness: 0.9,
-      metalness: 0.05,
-    });
-    const plinth = makeBox(r.width + 0.8, SIM_CONFIG.SIDEWALK_Y, r.depth + 0.8, plinthMat, 0, SIM_CONFIG.SIDEWALK_Y * 0.5, 0, 'building_plinth');
-    this.group.add(plinth);
+    // Ground floor slab itself extends cleanly from y=0.000 up to y=0.310 (6cm architectural step-up
+    // strictly inside building footprint `r.width x r.depth`, eliminating any oversized plinth Z-fighting!).
+    const topOff = BUILDING_FLOOR_SURFACE_OFFSET;
 
     // Precompute core cutouts strictly from `recipe.cores` via `getCoreLocalOffset`
     const coreEntries = (r.cores || []).map((coreDef) => {
@@ -1301,9 +1320,13 @@ export class ModularBuildingInstance {
       floorGroup.position.set(0, getFloorY(f), 0);
       floorGroup.userData.floorIndex = f;
 
-      // Floor slab (ground floor 0 uses solid plinth slab, upper floors carry real core cutouts!)
+      // Floor slab: ground floor 0 rises strictly inside building footprint from y=0.000 to y=0.310
+      // (6cm step above sidewalk/plazas, zero coplanar clipping!); upper floors carry real core cutouts!
       const slabCutouts = f === 0 ? [] : coreEntries;
-      const slab = createFloorSlabModule(r.width, r.depth, slabCutouts, this.style);
+      const slabStyle = f === 0
+        ? { ...this.style, slabTopOffset: topOff, slabThickness: SIM_CONFIG.SIDEWALK_Y + topOff }
+        : { ...this.style, slabTopOffset: topOff, slabThickness: SLAB_THICKNESS };
+      const slab = createFloorSlabModule(r.width, r.depth, slabCutouts, slabStyle);
       floorGroup.add(slab.group);
       this.componentStats.floorSlabs++;
 
@@ -1320,18 +1343,18 @@ export class ModularBuildingInstance {
             ? MODULE_TYPES.ROOM_WORKSHOP
             : 'standard';
 
-      // Assemble 4 modular exterior facade walls
+      // Assemble 4 modular exterior facade walls (east/west trimmed cleanly so corners never Z-fight)
       const facadesThisFloor = [];
       const sideSpecs = [
         { side: 'north', w: r.width, px: 0, pz: -hd },
         { side: 'south', w: r.width, px: 0, pz: hd },
-        { side: 'west', w: r.depth, px: -hw, pz: 0 },
-        { side: 'east', w: r.depth, px: hw, pz: 0 },
+        { side: 'west', w: Math.max(1.0, r.depth - WALL_THICKNESS - 0.04), px: -hw, pz: 0 },
+        { side: 'east', w: Math.max(1.0, r.depth - WALL_THICKNESS - 0.04), px: hw, pz: 0 },
       ];
       for (const s of sideSpecs) {
         const wallType = f === 0 && s.side === r.entranceSide ? 'entrance' : baseFloorFacadeType;
         const facade = createFacadeWallModule(s.side, s.w, fh, wallType, this.style);
-        facade.group.position.set(s.px, 0, s.pz);
+        facade.group.position.set(s.px, topOff, s.pz);
         floorGroup.add(facade.group);
         facadesThisFloor.push(facade);
         this.nightMaterials.push(...facade.nightMaterials);
@@ -1339,7 +1362,7 @@ export class ModularBuildingInstance {
       }
       this.facadePanelsByFloor.push(facadesThisFloor);
 
-      // Assemble room interior modules aligned cleanly to `getRoomWorldCenter`
+      // Assemble room interior modules aligned cleanly to `getRoomWorldCenter` atop slab surface (y = topOff)
       for (let ri = 0; ri < roomsOnFloor.length; ri++) {
         const roomType = roomsOnFloor[ri];
         const worldCenter = getRoomWorldCenter(r, f, ri);
@@ -1367,7 +1390,7 @@ export class ModularBuildingInstance {
         maxRoomD = Math.max(2.2, Math.min(maxRoomD, (hd - Math.abs(localZ) - 0.4) * 2));
 
         const roomMod = createRoomModule(roomType, maxRoomW, maxRoomD, fh, sharedMats);
-        roomMod.group.position.set(localX, 0, localZ);
+        roomMod.group.position.set(localX, topOff, localZ);
         floorGroup.add(roomMod.group);
 
         this.roomInstances.push({
@@ -1402,7 +1425,7 @@ export class ModularBuildingInstance {
     const topRooms = r.floors[floorCount - 1]?.rooms || [];
     const hasSniperTop = topRooms.includes(MODULE_TYPES.ROOM_SNIPER_DECK);
     this.roof = createRoofModule(r.width, r.depth, hasSniperTop, getFactionColorHex(this.owner), this.style);
-    this.roof.group.position.set(0, getFloorY(floorCount), 0);
+    this.roof.group.position.set(0, getFloorY(floorCount) + topOff, 0);
     this.group.add(this.roof.group);
     this.ownerMaterials.push(...this.roof.ownerMaterials);
     this.componentStats.roofs++;
@@ -1511,7 +1534,7 @@ export class ModularBuildingInstance {
       // Smooth ping-pong triangle with ease-in-out dwell
       const tri = raw < 0.5 ? raw * 2 : (1 - raw) * 2;
       const eased = tri * tri * (3 - 2 * tri);
-      el.cab.position.y = 0.05 + eased * maxFloor * fh;
+      el.cab.position.y = BUILDING_FLOOR_SURFACE_OFFSET + 0.05 + eased * maxFloor * fh;
     }
 
     // Rotate & gently levitate holographic ownership pillars inside `room_control`

@@ -19,120 +19,120 @@ const KEYFRAMES = [
   // time, zenith, horizon, fog, sunColor, sunInt, moonInt, hemiSky, hemiGround, hemiInt, fogDensity
   {
     t: 0.0,
-    zenith: 0x050918,
-    horizon: 0x101c3a,
-    fog: 0x0c152c,
-    sunColor: 0xff6b35,
+    zenith: 0x0c1730,
+    horizon: 0x1e3159,
+    fog: 0x172542,
+    sunColor: 0xff7540,
     sunInt: 0.0,
-    moonInt: 0.72,
-    hemiSky: 0x2a457a,
-    hemiGround: 0x0e1320,
-    hemiInt: 0.42,
-    fogDensity: 0.0042,
+    moonInt: 0.92,
+    hemiSky: 0x4b70b0,
+    hemiGround: 0x262d3d,
+    hemiInt: 0.62,
+    fogDensity: 0.0028,
   },
   {
     t: 0.2,
-    zenith: 0x0b1633,
-    horizon: 0x2b365e,
-    fog: 0x222c4d,
-    sunColor: 0xff7b47,
-    sunInt: 0.12,
-    moonInt: 0.42,
-    hemiSky: 0x4b5c8c,
-    hemiGround: 0x1a1e2e,
-    hemiInt: 0.5,
-    fogDensity: 0.0038,
+    zenith: 0x182b54,
+    horizon: 0x455682,
+    fog: 0x35446b,
+    sunColor: 0xff8a55,
+    sunInt: 0.22,
+    moonInt: 0.48,
+    hemiSky: 0x6e85ba,
+    hemiGround: 0x353b4a,
+    hemiInt: 0.68,
+    fogDensity: 0.0026,
   },
   {
     t: 0.25, // Sunrise
-    zenith: 0x284e87,
-    horizon: 0xff9b6a,
-    fog: 0xd99b82,
-    sunColor: 0xffa663,
-    sunInt: 1.15,
+    zenith: 0x3d73b8,
+    horizon: 0xffb685,
+    fog: 0xe6bca6,
+    sunColor: 0xffbc7d,
+    sunInt: 1.65,
     moonInt: 0.06,
-    hemiSky: 0xffcfa8,
-    hemiGround: 0x3b3536,
-    hemiInt: 0.72,
-    fogDensity: 0.0032,
+    hemiSky: 0xffe0c2,
+    hemiGround: 0x6b6059,
+    hemiInt: 0.96,
+    fogDensity: 0.0020,
   },
   {
     t: 0.35, // Morning
-    zenith: 0x2a76d2,
-    horizon: 0x9cd4f5,
-    fog: 0xb6dcf2,
-    sunColor: 0xfff1d6,
-    sunInt: 1.95,
+    zenith: 0x4a94e0,
+    horizon: 0xcce9fa,
+    fog: 0xdcebf2,
+    sunColor: 0xfff7e6,
+    sunInt: 2.65,
     moonInt: 0.0,
-    hemiSky: 0xbadfff,
-    hemiGround: 0x4b5563,
-    hemiInt: 0.85,
-    fogDensity: 0.0022,
+    hemiSky: 0xd8eeff,
+    hemiGround: 0x8f887d,
+    hemiInt: 1.18,
+    fogDensity: 0.0012,
   },
   {
     t: 0.5, // Noon
-    zenith: 0x1d68c7,
-    horizon: 0xb5e2fa,
-    fog: 0xcbe8f8,
-    sunColor: 0xfffaf0,
-    sunInt: 2.35,
+    zenith: 0x3b86d9,
+    horizon: 0xd9f0fc,
+    fog: 0xe4eff5,
+    sunColor: 0xfffcf5,
+    sunInt: 3.10,
     moonInt: 0.0,
-    hemiSky: 0xdcf0ff,
-    hemiGround: 0x57616e,
-    hemiInt: 0.95,
-    fogDensity: 0.0017,
+    hemiSky: 0xebf6ff,
+    hemiGround: 0x9c9589,
+    hemiInt: 1.32,
+    fogDensity: 0.0009,
   },
   {
     t: 0.66, // Late afternoon
-    zenith: 0x2462b0,
-    horizon: 0x8cc2e8,
-    fog: 0xa8cbe0,
-    sunColor: 0xffe4b8,
-    sunInt: 1.85,
+    zenith: 0x4282cc,
+    horizon: 0xbce0f5,
+    fog: 0xd4e4ed,
+    sunColor: 0xffedd0,
+    sunInt: 2.55,
     moonInt: 0.0,
-    hemiSky: 0xc4ddf5,
-    hemiGround: 0x4c525e,
-    hemiInt: 0.82,
-    fogDensity: 0.0024,
+    hemiSky: 0xd6eaff,
+    hemiGround: 0x8a8278,
+    hemiInt: 1.14,
+    fogDensity: 0.0013,
   },
   {
     t: 0.75, // Sunset
-    zenith: 0x22295c,
-    horizon: 0xff6e4a,
-    fog: 0xc46d68,
-    sunColor: 0xff7b3d,
-    sunInt: 1.1,
+    zenith: 0x364482,
+    horizon: 0xff9166,
+    fog: 0xd98f82,
+    sunColor: 0xff985e,
+    sunInt: 1.55,
     moonInt: 0.08,
-    hemiSky: 0xff9f7a,
-    hemiGround: 0x362833,
-    hemiInt: 0.68,
-    fogDensity: 0.0034,
+    hemiSky: 0xffb899,
+    hemiGround: 0x5c4b52,
+    hemiInt: 0.92,
+    fogDensity: 0.0022,
   },
   {
     t: 0.83, // Cyberpunk dusk twilight
-    zenith: 0x0b122b,
-    horizon: 0x38285c,
-    fog: 0x1e1d3d,
-    sunColor: 0xff5a36,
-    sunInt: 0.08,
-    moonInt: 0.48,
-    hemiSky: 0x413c75,
-    hemiGround: 0x171626,
-    hemiInt: 0.48,
-    fogDensity: 0.004,
+    zenith: 0x162147,
+    horizon: 0x523f7a,
+    fog: 0x2f2e54,
+    sunColor: 0xff6b45,
+    sunInt: 0.14,
+    moonInt: 0.60,
+    hemiSky: 0x625da1,
+    hemiGround: 0x2d2c40,
+    hemiInt: 0.68,
+    fogDensity: 0.0026,
   },
   {
     t: 1.0, // Wrap back to Midnight
-    zenith: 0x050918,
-    horizon: 0x101c3a,
-    fog: 0x0c152c,
-    sunColor: 0xff6b35,
+    zenith: 0x0c1730,
+    horizon: 0x1e3159,
+    fog: 0x172542,
+    sunColor: 0xff7540,
     sunInt: 0.0,
-    moonInt: 0.72,
-    hemiSky: 0x2a457a,
-    hemiGround: 0x0e1320,
-    hemiInt: 0.42,
-    fogDensity: 0.0042,
+    moonInt: 0.92,
+    hemiSky: 0x4b70b0,
+    hemiGround: 0x262d3d,
+    hemiInt: 0.62,
+    fogDensity: 0.0028,
   },
 ];
 
@@ -228,7 +228,7 @@ export class DayNightSystem {
     this.group.name = 'day_night_system';
 
     // Orbital Sun DirectionalLight
-    this.sunLight = new THREE.DirectionalLight(0xfffaf0, 2.2);
+    this.sunLight = new THREE.DirectionalLight(0xfffcf5, 2.9);
     this.sunLight.name = 'sun_directional_light';
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
@@ -239,23 +239,32 @@ export class DayNightSystem {
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.03;
     this.group.add(this.sunLight);
     this.group.add(this.sunLight.target);
 
     // Orbital Moon DirectionalLight
-    this.moonLight = new THREE.DirectionalLight(0x93b8ff, 0.0);
+    this.moonLight = new THREE.DirectionalLight(0x9bc0ff, 0.0);
     this.moonLight.name = 'moon_directional_light';
     this.moonLight.castShadow = false;
     this.group.add(this.moonLight);
     this.group.add(this.moonLight.target);
 
+    // Architectural Bounce / Fill DirectionalLight so shadowed building faces read cleanly
+    this.fillLight = new THREE.DirectionalLight(0xd8ecff, 0.72);
+    this.fillLight.name = 'architectural_fill_light';
+    this.fillLight.castShadow = false;
+    this.fillLight.position.set(-70, 55, -80);
+    this.group.add(this.fillLight);
+    this.group.add(this.fillLight.target);
+
     // Dynamic Hemisphere + Ambient Fill Lights
-    this.hemiLight = new THREE.HemisphereLight(0xdcf0ff, 0x57616e, 0.9);
+    this.hemiLight = new THREE.HemisphereLight(0xebf6ff, 0x9c9589, 1.25);
     this.hemiLight.name = 'sky_hemisphere_light';
     this.group.add(this.hemiLight);
 
-    this.ambientLight = new THREE.AmbientLight(0xffffff, 0.16);
+    this.ambientLight = new THREE.AmbientLight(0xfffdf8, 0.34);
     this.ambientLight.name = 'ambient_fill_light';
     this.group.add(this.ambientLight);
 
@@ -365,7 +374,12 @@ export class DayNightSystem {
     // Smooth nightFactor: 0.0 during bright daytime (sunElev >= 0.26), 1.0 during full night (sunElev <= -0.14)
     const nightFactor = 1.0 - THREE.MathUtils.smoothstep(sunElev, -0.16, 0.28);
     this.skyUniforms.uNightFactor.value = nightFactor;
-    this.ambientLight.intensity = THREE.MathUtils.lerp(0.22, 0.14, nightFactor);
+    this.ambientLight.intensity = THREE.MathUtils.lerp(0.36, 0.22, nightFactor);
+    if (this.fillLight) {
+      this.fillLight.position.set(-sunDir.x * 80, 58, -sunDir.z * 80 - 35);
+      this.fillLight.intensity = THREE.MathUtils.lerp(0.78, 0.28, nightFactor);
+      this.fillLight.color.setHex(nightFactor > 0.55 ? 0x6280c4 : 0xdbeeff);
+    }
 
     // Enable shadows only on the active primary celestial light
     this.sunLight.visible = this.sunLight.intensity > 0.01;

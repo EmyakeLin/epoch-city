@@ -3,11 +3,19 @@
  *
  * Pure ES Module (zero external CDN URLs, zero HUD/server mutations).
  * Integrates:
- *   - `assembleCityFromBlueprint(CITY_MAP_BLUEPRINT)` (12 modular buildings, 39 floors, 78 rooms, 57 streetlights)
- *   - `createDayNightSystem(scene)` (continuous 24h orbital sun/moon, sky dome, fog, streetlights)
- *   - `createCharacterModel` pool with smooth position/heading interpolation, animState & expression sync
+ *   - `assembleCityFromBlueprint(CITY_MAP_BLUEPRINT)` (12 modular buildings, strict non-coplanar ground)
+ *   - Zero-dependency procedural PMREMGenerator IBL sky/ground reflection environment (dynamic day/dusk/night)
+ *   - `createDayNightSystem(scene)` (bright daylight + atmospheric dusk/night orbital lighting & sky dome)
+ *   - `createCharacterModel` pool with strict anti-clipping elevation, contact shadow disc & move target guides
  *   - `createDroppedResourceModel` pool for Pure Energy & Ammo pickups
- *   - Tactical RTS 3D camera controller (WASD/Arrows pan, RMB/MMB orbit, wheel zoom / radial wheel delegation, LMB cutaway)
+ *   - Silky modern RTS 3D controls:
+ *       * LMB drag empty ground = exact ray-plane map pan with smooth inertia
+ *       * RMB / MMB drag = smooth damped orbit yaw & pitch (24° ~ 72°)
+ *       * Logarithmic smooth wheel zoom (12m ~ 85m) / seamless radial wheel delegation
+ *       * Zoom-adaptive WASD / Arrow panning
+ *       * Double-click building = toggle cutaway; single-click 3D agent = `onAgentClick(agentId)`
+ *       * Unified top-bar viewpoint presets: `setViewpointMode('overview' | 'district' | 'cutaway')`
+ *       * Clean pointer/wheel forwarding API (`handlePointerDown/Move/Up/Wheel/DoubleClick`) for HUD overlay
  *   - Exact 1:1 projection context (`getProjectionContext()`) compatible with `ClashOverlay`
  */
 
@@ -26,17 +34,38 @@ import {
   createCharacterModel,
   COMBAT_ANIM_STATES,
   CHARACTER_DIMENSIONS,
+  GROUND_WALK_Y,
+  GROUND_LAYERS,
+  BUILDING_FLOOR_SURFACE_OFFSET,
   getFactionColorHex,
 } from '../models/index.js';
 
 const DEFAULT_FOV_Y_DEG = 44;
-const MIN_CAM_DIST = 10;
+const MIN_CAM_DIST = 12;
 const MAX_CAM_DIST = 85;
-const MIN_CAM_PITCH_RAD = THREE.MathUtils.degToRad(22);
-const MAX_CAM_PITCH_RAD = THREE.MathUtils.degToRad(70);
+const MIN_CAM_PITCH_RAD = THREE.MathUtils.degToRad(24);
+const MAX_CAM_PITCH_RAD = THREE.MathUtils.degToRad(72);
 const DEFAULT_CAM_PITCH_RAD = THREE.MathUtils.degToRad(40);
-const DEFAULT_CAM_DIST = 32;
-const CLICK_DRAG_THRESHOLD_PX = 6;
+const DEFAULT_CAM_DIST = 30;
+const CLICK_DRAG_THRESHOLD_PX = 5;
+const DOUBLE_CLICK_WINDOW_MS = 340;
+const DOUBLE_CLICK_MAX_DIST_PX = 10;
+
+export const VIEWPOINT_PRESETS = Object.freeze({
+  overview: Object.freeze({ mode: 'overview', dist: 58, pitchDeg: 56 }),
+  district: Object.freeze({ mode: 'district', dist: 30, pitchDeg: 40 }),
+  cutaway: Object.freeze({ mode: 'cutaway', dist: 28, pitchDeg: 44 }),
+});
+const VIEWPOINT_ORDER = ['overview', 'district', 'cutaway'];
+
+export const AGENT_LAYER_OFFSETS = Object.freeze({
+  OUTDOOR_STAND_Y: GROUND_WALK_Y, // 0.278m
+  SHADOW_DISC_LOCAL_Y: 0.006,     // world 0.284m
+  SELECTION_RING_LOCAL_Y: 0.012,  // world 0.290m
+  CLASH_FOOT_RING_LOCAL_Y: 0.016, // world 0.294m (in clashOverlay.js)
+  RADIAL_CURSOR_Y: 0.296,         // world 0.296m
+  MOVE_GUIDE_Y: 0.300,            // world 0.300m
+});
 
 const KIT_ARCHETYPE_MAP = {
   edge: 'katana_duelist',
@@ -103,15 +132,43 @@ function resolveArchetype(agent) {
   return AGENT_ARCHETYPES[0];
 }
 
+function findBuildingContaining(x, z, pad = 0.08) {
+  for (const b of CITY_MAP_BLUEPRINT.buildings) {
+    if (Math.abs(x - b.x) <= b.width * 0.5 + pad && Math.abs(z - b.z) <= b.depth * 0.5 + pad) {
+      return b;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolve world (x, y, z) for an agent with strict anti-clipping elevation:
+ *   - Outdoor ground: clamped >= GROUND_WALK_Y (0.278m > max road/crosswalk 0.272m)
+ *   - Indoor building floors: elevated onto slab surface (`getFloorY(floorIndex) + 0.06`, i.e. 0.310m on floor 0)
+ */
+export function resolveElevatedWorldPos(x, rawY, z, { buildingId = null, floorIndex = null } = {}) {
+  const insideBuilding = Boolean(buildingId) || Boolean(findBuildingContaining(x, z, 0.08));
+  const validFloor = typeof floorIndex === 'number' && Number.isFinite(floorIndex) ? floorIndex : null;
+  if (insideBuilding || (validFloor !== null && validFloor > 0)) {
+    const baseY = Number.isFinite(rawY) ? rawY : getFloorY(Math.max(0, validFloor || 0));
+    if (validFloor !== null && Math.abs(baseY - getFloorY(validFloor)) <= 0.16) {
+      return { x, y: getFloorY(validFloor) + BUILDING_FLOOR_SURFACE_OFFSET, z };
+    }
+    return { x, y: baseY + BUILDING_FLOOR_SURFACE_OFFSET, z };
+  }
+  const safeOutdoorY = Math.max(Number.isFinite(rawY) ? rawY : GROUND_WALK_Y, GROUND_WALK_Y);
+  return { x, y: safeOutdoorY, z };
+}
+
 function resolveWorldPos(agent) {
   let x = 0;
-  let y = SIM_CONFIG.SIDEWALK_Y;
+  let rawY = NaN;
   let z = 0;
   const p = agent.position || agent.pos;
   if (Array.isArray(p)) {
     x = Number(p[0]) || 0;
     if (p.length >= 3) {
-      y = Number.isFinite(Number(p[1])) ? Number(p[1]) : SIM_CONFIG.SIDEWALK_Y;
+      rawY = Number.isFinite(Number(p[1])) ? Number(p[1]) : NaN;
       z = Number(p[2]) || 0;
     } else {
       z = Number(p[1]) || 0;
@@ -120,19 +177,22 @@ function resolveWorldPos(agent) {
     x = Number(p.x) || 0;
     z = Number(p.z ?? p.y) || 0;
     if (Number.isFinite(Number(p.y)) && p.z !== undefined) {
-      y = Number(p.y);
+      rawY = Number(p.y);
     }
   } else {
     x = Number(agent.x) || 0;
     z = Number(agent.z) || 0;
     if (Number.isFinite(Number(agent.y))) {
-      y = Number(agent.y);
+      rawY = Number(agent.y);
     }
   }
-  if (typeof agent.floorIndex === 'number' && !Number.isFinite(Number(agent.y)) && !(p && typeof p === 'object' && p.z !== undefined && Number.isFinite(Number(p.y)))) {
-    y = getFloorY(agent.floorIndex);
+  if (!Number.isFinite(rawY) && typeof agent.floorIndex === 'number') {
+    rawY = getFloorY(agent.floorIndex);
   }
-  return { x, y, z };
+  return resolveElevatedWorldPos(x, rawY, z, {
+    buildingId: agent.buildingId ?? p?.buildingId ?? null,
+    floorIndex: agent.floorIndex ?? p?.floorIndex ?? null,
+  });
 }
 
 function resolveHeadingRad(agent, prevHeading = 0) {
@@ -149,6 +209,21 @@ function resolveHeadingRad(agent, prevHeading = 0) {
     return agent.facing >= 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
   }
   return prevHeading;
+}
+
+function resolveMoveTargetPos(agent) {
+  const mt = agent.moveTarget || agent.destination || agent.moveDestination || agent.order?.target;
+  if (!mt || typeof mt !== 'object') return null;
+  const x = Number(mt.x);
+  const z = Number(mt.z);
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
+  const rawY = Number.isFinite(Number(mt.y))
+    ? Number(mt.y)
+    : (typeof mt.floorIndex === 'number' ? getFloorY(mt.floorIndex) : GROUND_WALK_Y);
+  return resolveElevatedWorldPos(x, rawY, z, {
+    buildingId: mt.buildingId ?? null,
+    floorIndex: mt.floorIndex ?? null,
+  });
 }
 
 function shortestAngleDiff(from, to) {
@@ -194,42 +269,165 @@ function makeWorldCoordResult(x, y, z) {
   return arr;
 }
 
+/**
+ * Pure procedural, zero-external-asset sunlit sky + warm stone ground reflection scene
+ * compiled through `THREE.PMREMGenerator` so every metallic surface (steel, brass, glass,
+ * weapons, streetlamps) has rich architectural reflections instead of rendering dead black.
+ */
+export function createProceduralEnvironmentScene() {
+  const envScene = new THREE.Scene();
+  envScene.name = 'procedural_ibl_env_scene';
+
+  // Smooth vertex-colored sky-to-ground gradient sphere
+  const domeGeo = new THREE.SphereGeometry(40, 28, 20);
+  const posAttr = domeGeo.attributes.position;
+  const colors = new Float32Array(posAttr.count * 3);
+  const cZenith = new THREE.Color(0x6db6f8);
+  const cMidSky = new THREE.Color(0xd2ecff);
+  const cHorizon = new THREE.Color(0xf9f3e6);
+  const cGround = new THREE.Color(0xa69f92);
+  const cNadir = new THREE.Color(0x756f65);
+  const tmp = new THREE.Color();
+
+  for (let i = 0; i < posAttr.count; i++) {
+    const ny = THREE.MathUtils.clamp(posAttr.getY(i) / 40, -1, 1);
+    if (ny >= 0.35) {
+      tmp.copy(cMidSky).lerp(cZenith, (ny - 0.35) / 0.65);
+    } else if (ny >= 0) {
+      tmp.copy(cHorizon).lerp(cMidSky, ny / 0.35);
+    } else if (ny >= -0.35) {
+      tmp.copy(cHorizon).lerp(cGround, -ny / 0.35);
+    } else {
+      tmp.copy(cGround).lerp(cNadir, (-ny - 0.35) / 0.65);
+    }
+    colors[i * 3] = tmp.r;
+    colors[i * 3 + 1] = tmp.g;
+    colors[i * 3 + 2] = tmp.b;
+  }
+  domeGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  const domeMat = new THREE.MeshBasicMaterial({
+    vertexColors: true,
+    side: THREE.BackSide,
+  });
+  envScene.add(new THREE.Mesh(domeGeo, domeMat));
+
+  // Crisp studio/daylight reflector cards for gleaming metallic specular highlights
+  const addReflector = (w, h, colorHex, x, y, z, lookAtOrigin = true) => {
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide }),
+    );
+    mesh.position.set(x, y, z);
+    if (lookAtOrigin) mesh.lookAt(0, 0, 0);
+    envScene.add(mesh);
+  };
+
+  // Bright sun key reflector
+  addReflector(14, 14, 0xfff8e6, 18, 24, 14);
+  // Broad zenith sky softbox
+  addReflector(28, 28, 0xe8f5ff, 0, 30, 0);
+  // Cool sky fill card opposite sun
+  addReflector(20, 12, 0xd8ecff, -22, 14, -16);
+  // Warm limestone street bounce reflector below
+  addReflector(36, 36, 0xc7bfb0, 0, -16, 0);
+  // Subtle horizon rim accent panels for crisp facade & weapon silhouettes
+  addReflector(24, 6, 0xfff0d8, 26, 6, -12);
+  addReflector(24, 6, 0xdceeff, -26, 6, 12);
+
+  return envScene;
+}
+
+/**
+ * Create a soft radial contact shadow DataTexture (zero external images).
+ */
+let _sharedShadowTex = null;
+function getSharedContactShadowTexture() {
+  if (_sharedShadowTex) return _sharedShadowTex;
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  const half = (size - 1) * 0.5;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (x - half) / half;
+      const dy = (y - half) / half;
+      const r = Math.hypot(dx, dy);
+      const alpha = r >= 1 ? 0 : Math.pow(1 - r, 1.85) * 155;
+      const idx = (y * size + x) * 4;
+      data[idx] = 16;
+      data[idx + 1] = 20;
+      data[idx + 2] = 28;
+      data[idx + 3] = Math.max(0, Math.min(255, alpha | 0));
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.needsUpdate = true;
+  _sharedShadowTex = tex;
+  return tex;
+}
+
+function createAgentShadowDisc() {
+  const mat = new THREE.MeshBasicMaterial({
+    map: getSharedContactShadowTexture(),
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1.12, 1.12), mat);
+  mesh.rotation.x = -Math.PI * 0.5;
+  mesh.position.y = AGENT_LAYER_OFFSETS.SHADOW_DISC_LOCAL_Y; // 0.006m
+  mesh.name = 'agent_contact_shadow_disc';
+  mesh.renderOrder = 1;
+  return mesh;
+}
+
 function createSelectionRing() {
   const group = new THREE.Group();
   group.name = 'agent_selection_ring';
-  group.position.y = 0.032;
+  group.position.y = AGENT_LAYER_OFFSETS.SELECTION_RING_LOCAL_Y; // 0.012m (+6mm above shadow disc)
   group.visible = false;
 
   const outerMat = new THREE.MeshBasicMaterial({
-    color: 0x38bdf8,
+    color: 0x1463f3,
     transparent: true,
-    opacity: 0.88,
+    opacity: 0.92,
     side: THREE.DoubleSide,
     depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
-  const outerRing = new THREE.Mesh(new THREE.RingGeometry(0.97, 1.05, 36), outerMat);
+  const outerRing = new THREE.Mesh(new THREE.RingGeometry(0.97, 1.06, 36), outerMat);
   outerRing.rotation.x = -Math.PI * 0.5;
+  outerRing.renderOrder = 2;
   group.add(outerRing);
 
   const innerMat = new THREE.MeshBasicMaterial({
     color: 0xe0f2fe,
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.48,
     side: THREE.DoubleSide,
     depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
-  const innerRing = new THREE.Mesh(new THREE.RingGeometry(0.51, 0.555, 28), innerMat);
+  const innerRing = new THREE.Mesh(new THREE.RingGeometry(0.51, 0.56, 28), innerMat);
   innerRing.rotation.x = -Math.PI * 0.5;
+  innerRing.renderOrder = 2;
   group.add(innerRing);
 
   const ticks = new THREE.Group();
   for (let i = 0; i < 4; i++) {
     const a = (i * Math.PI) / 2 + Math.PI * 0.25;
     const arc = new THREE.Mesh(
-      new THREE.RingGeometry(1.07, 1.13, 8, 1, a - 0.18, 0.36),
+      new THREE.RingGeometry(1.08, 1.15, 8, 1, a - 0.18, 0.36),
       outerMat,
     );
     arc.rotation.x = -Math.PI * 0.5;
+    arc.renderOrder = 2;
     ticks.add(arc);
   }
   group.add(ticks);
@@ -240,46 +438,58 @@ function createSelectionRing() {
 function createRadialCursorRig() {
   const group = new THREE.Group();
   group.name = 'tactical_radial_cursor';
-  group.position.y = SIM_CONFIG.SIDEWALK_Y + 0.045;
+  group.position.y = AGENT_LAYER_OFFSETS.RADIAL_CURSOR_Y; // 0.296m
   group.visible = false;
 
   const ringMat = new THREE.MeshBasicMaterial({
-    color: 0x22d3ee,
+    color: 0x1463f3,
+    transparent: true,
+    opacity: 0.92,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const fillMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.15,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const tickMat = new THREE.MeshBasicMaterial({
+    color: 0x0ea5e9,
     transparent: true,
     opacity: 0.9,
     side: THREE.DoubleSide,
     depthWrite: false,
-  });
-  const fillMat = new THREE.MeshBasicMaterial({
-    color: 0x06b6d4,
-    transparent: true,
-    opacity: 0.13,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
-  const tickMat = new THREE.MeshBasicMaterial({
-    color: 0xa5f3fc,
-    transparent: true,
-    opacity: 0.85,
-    side: THREE.DoubleSide,
-    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
   });
 
-  // Unit-radius meshes scaled dynamically by requested radius
   const fillDisc = new THREE.Mesh(new THREE.CircleGeometry(1.0, 48), fillMat);
   fillDisc.rotation.x = -Math.PI * 0.5;
+  fillDisc.renderOrder = 4;
   group.add(fillDisc);
 
   const outerRing = new THREE.Mesh(new THREE.RingGeometry(0.955, 1.0, 56), ringMat);
   outerRing.rotation.x = -Math.PI * 0.5;
+  outerRing.renderOrder = 4;
   group.add(outerRing);
 
   const innerRing = new THREE.Mesh(new THREE.RingGeometry(0.87, 0.895, 48), tickMat);
   innerRing.rotation.x = -Math.PI * 0.5;
+  innerRing.renderOrder = 4;
   group.add(innerRing);
 
   const centerPip = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.28, 20), tickMat);
   centerPip.rotation.x = -Math.PI * 0.5;
+  centerPip.renderOrder = 4;
   group.add(centerPip);
 
   const bracketGroup = new THREE.Group();
@@ -290,11 +500,82 @@ function createRadialCursorRig() {
       tickMat,
     );
     arc.rotation.x = -Math.PI * 0.5;
+    arc.renderOrder = 4;
     bracketGroup.add(arc);
   }
   group.add(bracketGroup);
 
   return { group, ringMat, fillMat, tickMat, bracketGroup, centerPip };
+}
+
+/**
+ * Create a 3D dotted tactical move-order trajectory + pulsing destination halo ring.
+ */
+function createMoveGuideRig(colorHex = 0x1463f3) {
+  const group = new THREE.Group();
+  group.name = 'agent_move_guide';
+
+  const lineGeo = new THREE.BufferGeometry();
+  lineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+  const lineMat = new THREE.LineDashedMaterial({
+    color: colorHex,
+    dashSize: 0.55,
+    gapSize: 0.35,
+    transparent: true,
+    opacity: 0.92,
+    depthWrite: false,
+  });
+  const line = new THREE.Line(lineGeo, lineMat);
+  line.renderOrder = 5;
+  group.add(line);
+
+  const destGroup = new THREE.Group();
+  destGroup.name = 'move_dest_halo';
+
+  const haloMat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: 0.9,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+  });
+  const outerRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.58, 28), haloMat);
+  outerRing.rotation.x = -Math.PI * 0.5;
+  outerRing.renderOrder = 5;
+  destGroup.add(outerRing);
+
+  const innerRingMat = new THREE.MeshBasicMaterial({
+    color: 0xf5f2eb,
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+  });
+  const innerRing = new THREE.Mesh(new THREE.RingGeometry(0.16, 0.24, 20), innerRingMat);
+  innerRing.rotation.x = -Math.PI * 0.5;
+  innerRing.renderOrder = 5;
+  destGroup.add(innerRing);
+
+  // Subtle vertical tactical waypoint diamond bobbing above destination halo
+  const pinMat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: 0.88,
+  });
+  const pin = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), pinMat);
+  pin.scale.set(0.8, 1.5, 0.8);
+  pin.position.y = 0.52;
+  destGroup.add(pin);
+
+  group.add(destGroup);
+
+  return { group, line, lineGeo, lineMat, destGroup, outerRing, haloMat, innerRingMat, pin, pinMat };
 }
 
 export class WorldRenderer {
@@ -316,7 +597,7 @@ export class WorldRenderer {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = options.toneMappingExposure ?? 1.05;
+    this.renderer.toneMappingExposure = options.toneMappingExposure ?? 1.18;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     const initW = options.width || canvasEl.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280) || 1280;
@@ -325,9 +606,14 @@ export class WorldRenderer {
     this.height = Math.max(1, initH);
 
     this.camera = new THREE.PerspectiveCamera(this.fovYDeg, this.width / this.height, 0.5, 600);
+    this._virtualCamera = new THREE.PerspectiveCamera(this.fovYDeg, this.width / this.height, 0.5, 600);
     this.scene = new THREE.Scene();
 
-    // Build modular city (12 buildings, 39 floors, 78 rooms, 12 stairwells, 4 elevators, 57 streetlights)
+    // Procedural PMREMGenerator IBL environment (zero external assets; dynamically scaled by nightFactor!)
+    this._envRenderTarget = null;
+    this._initProceduralEnvironment();
+
+    // Build modular city (12 buildings, strict monotonic non-coplanar ground)
     this.city = assembleCityFromBlueprint(CITY_MAP_BLUEPRINT);
     this.scene.add(this.city.root);
 
@@ -337,21 +623,29 @@ export class WorldRenderer {
       autoAdvance: options.autoAdvance ?? false,
       cycleDuration: options.cycleDuration ?? SIM_CONFIG.DAY_CYCLE_SECONDS,
     });
-    this.city.setNightIntensity(this.dayNight.lastState?.nightFactor ?? 0);
+    const initNight = this.dayNight.lastState?.nightFactor ?? 0;
+    this.city.setNightIntensity(initNight);
+    this._updateEnvironmentIntensity(initNight);
 
     // Entity pools
     this.agents = new Map();
     this.drops = new Map();
     this._selectedAgentIds = new Set();
+    this._moveGuides = new Map();
+    this._manualMoveTargets = new Map();
+    this._moveGuideGroup = new THREE.Group();
+    this._moveGuideGroup.name = 'agent_move_guides_root';
+    this.scene.add(this._moveGuideGroup);
 
     // Radial cursor 3D ground rig
     this._radialCursor = createRadialCursorRig();
     this.scene.add(this._radialCursor.group);
-    this._radialState = { active: false, x: 0, z: 0, radius: 3.5, colorHex: 0x22d3ee };
+    this._radialState = { active: false, x: 0, z: 0, y: AGENT_LAYER_OFFSETS.RADIAL_CURSOR_Y, radius: 3.5, colorHex: 0x1463f3 };
 
-    // Camera controller state (Default: central plaza (0,0,0), dist=32m, pitch=40deg)
-    this.camFocus = new THREE.Vector3(0, 0, 0);
-    this.camTargetFocus = new THREE.Vector3(0, 0, 0);
+    // Camera controller state (Default: 'district' tactical view — central plaza, dist=30m, pitch=40deg)
+    this.viewpointMode = 'district';
+    this.camFocus = new THREE.Vector3(0, GROUND_WALK_Y, 0);
+    this.camTargetFocus = new THREE.Vector3(0, GROUND_WALK_Y, 0);
     this.camYaw = options.initialYaw ?? 0;
     this.camTargetYaw = this.camYaw;
     this.camPitch = DEFAULT_CAM_PITCH_RAD;
@@ -359,8 +653,10 @@ export class WorldRenderer {
     this.camDist = options.initialDistance ?? DEFAULT_CAM_DIST;
     this.camTargetDist = this.camDist;
 
+    // Smooth RTS input & inertia state
     this._keysDown = new Set();
-    this._dragState = {
+    this._panVelocity = new THREE.Vector3();
+    this._orbitDrag = {
       active: false,
       button: -1,
       startX: 0,
@@ -369,12 +665,29 @@ export class WorldRenderer {
       lastY: 0,
       moved: false,
     };
-    this._leftPress = null;
+    this._panDrag = {
+      active: false,
+      pointerId: null,
+      startX: 0,
+      startY: 0,
+      lastX: 0,
+      lastY: 0,
+      moved: false,
+      planeY: GROUND_WALK_Y,
+      lastTimeMs: 0,
+    };
+    this._lastLeftClick = { timeMs: 0, x: 0, y: 0, buildingId: null };
     this._radialMode = false;
     this._onRadialWheel = typeof options.onRadialWheel === 'function' ? options.onRadialWheel : null;
+    this._onAgentClick = typeof options.onAgentClick === 'function' ? options.onAgentClick : null;
+    this._onBuildingCutaway = typeof options.onBuildingCutaway === 'function' ? options.onBuildingCutaway : null;
+    this._onViewpointChange = typeof options.onViewpointChange === 'function' ? options.onViewpointChange : null;
+    this._directCanvasInput = options.bindCanvasEvents !== false;
+    this._processedEvents = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
+    this._cursorStyle = 'grab';
 
     // Building cutaway state
-    this._cutaway = { enabled: false, buildingId: null, floorIndex: null };
+    this._cutaway = { enabled: false, buildingId: null, floorIndex: null, auto: false };
     this._buildingRoots = this.city.buildings.map((b) => b.group);
     this._buildingOwners = new Map();
     for (const b of this.city.buildings) {
@@ -384,8 +697,13 @@ export class WorldRenderer {
     // Raycaster & matrix scratch buffers
     this._raycaster = new THREE.Raycaster();
     this._ndc = new THREE.Vector2();
-    this._groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -SIM_CONFIG.SIDEWALK_Y);
+    this._groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -GROUND_WALK_Y);
+    this._dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -GROUND_WALK_Y);
     this._planeHit = new THREE.Vector3();
+    this._planeHitPrev = new THREE.Vector3();
+    this._planeHitCurr = new THREE.Vector3();
+    this._tmpVec3 = new THREE.Vector3();
+    this._tmpProjVec = new THREE.Vector3();
     this._viewProjMat4 = new THREE.Matrix4();
     this._viewProjArray = new Float32Array(16);
     this._camForwardXZ = new THREE.Vector3();
@@ -397,10 +715,69 @@ export class WorldRenderer {
     this._bindInputs();
   }
 
+  _initProceduralEnvironment() {
+    try {
+      const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+      const envScene = createProceduralEnvironmentScene();
+      this._envRenderTarget = pmremGenerator.fromScene(envScene, 0.04);
+      this.scene.environment = this._envRenderTarget.texture;
+      this.scene.environmentIntensity = 1.05;
+      pmremGenerator.dispose();
+      disposeObjectTree(envScene);
+    } catch {
+      // Safe fallback in environments with stubbed/headless WebGL context
+      this.scene.environmentIntensity = 1.05;
+    }
+  }
+
+  _updateEnvironmentIntensity(nightFactor) {
+    const n = THREE.MathUtils.clamp(Number(nightFactor) || 0, 0, 1);
+    // Daytime (0.0) -> 1.05 | Dusk/Dawn (0.5) -> 0.72 | Midnight (1.0) -> 0.38
+    if (n <= 0.5) {
+      this.scene.environmentIntensity = THREE.MathUtils.lerp(1.05, 0.72, n * 2);
+    } else {
+      this.scene.environmentIntensity = THREE.MathUtils.lerp(0.72, 0.38, (n - 0.5) * 2);
+    }
+  }
+
+  _markEventHandled(e) {
+    if (!e || !this._processedEvents) return true;
+    if (this._processedEvents.has(e)) return false;
+    this._processedEvents.add(e);
+    return true;
+  }
+
+  _updateCursorStyle() {
+    let next = 'grab';
+    if (this._radialMode) next = 'crosshair';
+    else if (this._panDrag.active && this._panDrag.moved) next = 'grabbing';
+    else if (this._orbitDrag.active) next = 'grabbing';
+    this._cursorStyle = next;
+    if (this.canvas && this.canvas.style) {
+      this.canvas.style.cursor = next;
+    }
+  }
+
+  getCursorStyle() {
+    return this._cursorStyle;
+  }
+
+  setOnAgentClick(cb) {
+    this._onAgentClick = typeof cb === 'function' ? cb : null;
+  }
+
+  setOnViewpointChange(cb) {
+    this._onViewpointChange = typeof cb === 'function' ? cb : null;
+  }
+
+  setDirectCanvasInput(enabled) {
+    this._directCanvasInput = Boolean(enabled);
+  }
+
   _bindInputs() {
     this._onKeyDown = (e) => {
       const tag = e.target?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
       this._keysDown.add(e.code);
     };
     this._onKeyUp = (e) => {
@@ -408,108 +785,559 @@ export class WorldRenderer {
     };
     this._onBlur = () => {
       this._keysDown.clear();
-      this._dragState.active = false;
-      this._leftPress = null;
+      this._orbitDrag.active = false;
+      this._panDrag.active = false;
+      this._panVelocity.set(0, 0, 0);
+      this._updateCursorStyle();
     };
-    this._onContextMenu = (e) => {
-      e.preventDefault();
+    this._onCanvasContextMenu = (e) => {
+      if (!this._directCanvasInput) return;
+      this.handleContextMenu(e);
     };
-    this._onPointerDown = (e) => {
-      if (e.button === 2 || e.button === 1) {
-        this._dragState.active = true;
-        this._dragState.button = e.button;
-        this._dragState.startX = e.clientX;
-        this._dragState.startY = e.clientY;
-        this._dragState.lastX = e.clientX;
-        this._dragState.lastY = e.clientY;
-        this._dragState.moved = false;
-      } else if (e.button === 0) {
-        this._leftPress = { x: e.clientX, y: e.clientY, moved: false };
-      }
+    this._onCanvasPointerDown = (e) => {
+      if (!this._directCanvasInput) return;
+      this.handlePointerDown(e);
     };
-    this._onPointerMove = (e) => {
-      if (this._dragState.active) {
-        const dx = e.clientX - this._dragState.lastX;
-        const dy = e.clientY - this._dragState.lastY;
-        this._dragState.lastX = e.clientX;
-        this._dragState.lastY = e.clientY;
-        if (Math.hypot(e.clientX - this._dragState.startX, e.clientY - this._dragState.startY) >= CLICK_DRAG_THRESHOLD_PX) {
-          this._dragState.moved = true;
-        }
-        this.camTargetYaw -= dx * 0.0058;
-        this.camTargetPitch = THREE.MathUtils.clamp(
-          this.camTargetPitch + dy * 0.0052,
-          MIN_CAM_PITCH_RAD,
-          MAX_CAM_PITCH_RAD,
-        );
-      }
-      if (this._leftPress) {
-        if (Math.hypot(e.clientX - this._leftPress.x, e.clientY - this._leftPress.y) >= CLICK_DRAG_THRESHOLD_PX) {
-          this._leftPress.moved = true;
-        }
+    this._onCanvasWheel = (e) => {
+      if (!this._directCanvasInput) return;
+      this.handleWheel(e);
+    };
+    this._onWindowPointerMove = (e) => {
+      if (this._panDrag.active || this._orbitDrag.active) {
+        this.handlePointerMove(e);
       }
     };
-    this._onPointerUp = (e) => {
-      if (this._dragState.active && e.button === this._dragState.button) {
-        this._dragState.active = false;
+    this._onWindowPointerUp = (e) => {
+      if (this._panDrag.active || this._orbitDrag.active) {
+        this.handlePointerUp(e);
       }
-      if (e.button === 0 && this._leftPress) {
-        const wasClick = !this._leftPress.moved;
-        this._leftPress = null;
-        if (wasClick && !this._radialMode && !this.options.disableBuildingCutawayClick) {
-          this._handleLeftClickCutaway(e.clientX, e.clientY);
-        }
-      }
-    };
-    this._onWheel = (e) => {
-      e.preventDefault();
-      if (this._radialMode) {
-        if (this._onRadialWheel) {
-          this._onRadialWheel(e.deltaY, e);
-        }
-        return;
-      }
-      const zoomFactor = 1 + THREE.MathUtils.clamp(e.deltaY * 0.001, -0.35, 0.35);
-      this.camTargetDist = THREE.MathUtils.clamp(this.camTargetDist * zoomFactor, MIN_CAM_DIST, MAX_CAM_DIST);
     };
 
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this._onKeyDown);
       window.addEventListener('keyup', this._onKeyUp);
       window.addEventListener('blur', this._onBlur);
-      window.addEventListener('pointermove', this._onPointerMove);
-      window.addEventListener('pointerup', this._onPointerUp);
+      window.addEventListener('pointermove', this._onWindowPointerMove);
+      window.addEventListener('pointerup', this._onWindowPointerUp);
       window.addEventListener('pointercancel', this._onBlur);
     }
-    this.canvas.addEventListener('pointerdown', this._onPointerDown);
-    this.canvas.addEventListener('contextmenu', this._onContextMenu);
-    this.canvas.addEventListener('wheel', this._onWheel, { passive: false });
+    this.canvas.addEventListener('pointerdown', this._onCanvasPointerDown);
+    this.canvas.addEventListener('contextmenu', this._onCanvasContextMenu);
+    this.canvas.addEventListener('wheel', this._onCanvasWheel, { passive: false });
+    this._updateCursorStyle();
   }
 
-  _handleLeftClickCutaway(clientX, clientY) {
+  // =========================================================================
+  // PUBLIC POINTER / WHEEL FORWARDING CHANNEL (Clean HUD Coexistence!)
+  // =========================================================================
+
+  handleContextMenu(e) {
+    if (!this._markEventHandled(e)) return;
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+  }
+
+  handlePointerDown(e) {
+    if (!e || !this._markEventHandled(e)) return false;
+    if (e.button === 2 || e.button === 1) {
+      this._orbitDrag.active = true;
+      this._orbitDrag.button = e.button;
+      this._orbitDrag.startX = e.clientX;
+      this._orbitDrag.startY = e.clientY;
+      this._orbitDrag.lastX = e.clientX;
+      this._orbitDrag.lastY = e.clientY;
+      this._orbitDrag.moved = false;
+      this._updateCursorStyle();
+      return true;
+    }
+    if (e.button === 0) {
+      if (this._radialMode) {
+        return false;
+      }
+      this._panDrag.active = true;
+      this._panDrag.pointerId = e.pointerId ?? null;
+      this._panDrag.startX = e.clientX;
+      this._panDrag.startY = e.clientY;
+      this._panDrag.lastX = e.clientX;
+      this._panDrag.lastY = e.clientY;
+      this._panDrag.moved = false;
+      this._panDrag.planeY = this.camFocus.y;
+      this._panDrag.lastTimeMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      this._panVelocity.set(0, 0, 0);
+      return true;
+    }
+    return false;
+  }
+
+  handlePointerMove(e) {
+    if (!e || !this._markEventHandled(e)) return false;
+    let consumed = false;
+
+    if (this._orbitDrag.active) {
+      const dx = e.clientX - this._orbitDrag.lastX;
+      const dy = e.clientY - this._orbitDrag.lastY;
+      this._orbitDrag.lastX = e.clientX;
+      this._orbitDrag.lastY = e.clientY;
+      if (Math.hypot(e.clientX - this._orbitDrag.startX, e.clientY - this._orbitDrag.startY) >= CLICK_DRAG_THRESHOLD_PX) {
+        this._orbitDrag.moved = true;
+      }
+      this.camTargetYaw -= dx * 0.0056;
+      this.camTargetPitch = THREE.MathUtils.clamp(
+        this.camTargetPitch + dy * 0.0050,
+        MIN_CAM_PITCH_RAD,
+        MAX_CAM_PITCH_RAD,
+      );
+      consumed = true;
+    }
+
+    if (this._panDrag.active && !this._radialMode) {
+      const distFromStart = Math.hypot(e.clientX - this._panDrag.startX, e.clientY - this._panDrag.startY);
+      if (!this._panDrag.moved && distFromStart >= CLICK_DRAG_THRESHOLD_PX) {
+        this._panDrag.moved = true;
+        this._updateCursorStyle();
+      }
+      if (this._panDrag.moved) {
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const dtSec = Math.max(0.004, Math.min(0.06, (nowMs - this._panDrag.lastTimeMs) / 1000));
+        this._panDrag.lastTimeMs = nowMs;
+
+        const delta = this._computeGroundPanDelta(
+          this._panDrag.lastX,
+          this._panDrag.lastY,
+          e.clientX,
+          e.clientY,
+          this._panDrag.planeY,
+        );
+        if (delta) {
+          this.camTargetFocus.add(delta);
+          this._clampFocusToBounds(this.camTargetFocus);
+          // Smoothly track drag velocity for silky inertial glide on mouse release
+          const instVx = delta.x / dtSec;
+          const instVz = delta.z / dtSec;
+          this._panVelocity.x = THREE.MathUtils.lerp(this._panVelocity.x, instVx, 0.45);
+          this._panVelocity.z = THREE.MathUtils.lerp(this._panVelocity.z, instVz, 0.45);
+        }
+      }
+      this._panDrag.lastX = e.clientX;
+      this._panDrag.lastY = e.clientY;
+      consumed = true;
+    }
+
+    return consumed;
+  }
+
+  handlePointerUp(e) {
+    if (!e || !this._markEventHandled(e)) return false;
+    let consumed = false;
+
+    if (this._orbitDrag.active && e.button === this._orbitDrag.button) {
+      this._orbitDrag.active = false;
+      this._updateCursorStyle();
+      consumed = true;
+    }
+
+    if (e.button === 0 && this._panDrag.active) {
+      const wasClick = !this._panDrag.moved;
+      this._panDrag.active = false;
+      this._panDrag.moved = false;
+      this._updateCursorStyle();
+
+      if (wasClick && !this._radialMode) {
+        this._panVelocity.set(0, 0, 0);
+        this._handleLeftClickOrDoubleClick(e.clientX, e.clientY);
+      } else {
+        // Clamp release inertia so quick flicks feel silky and controlled
+        const speed = Math.hypot(this._panVelocity.x, this._panVelocity.z);
+        const maxReleaseSpeed = Math.max(18, this.camDist * 1.15);
+        if (speed > maxReleaseSpeed) {
+          this._panVelocity.multiplyScalar(maxReleaseSpeed / speed);
+        }
+      }
+      consumed = true;
+    }
+    return consumed;
+  }
+
+  handlePointerCancel() {
+    this._orbitDrag.active = false;
+    this._panDrag.active = false;
+    this._panVelocity.set(0, 0, 0);
+    this._updateCursorStyle();
+  }
+
+  handleWheel(e) {
+    if (!e || !this._markEventHandled(e)) return false;
+    if (typeof e.preventDefault === 'function') e.preventDefault();
+
+    if (this._radialMode) {
+      if (this._onRadialWheel) {
+        this._onRadialWheel(e.deltaY, e);
+      }
+      return true;
+    }
+
+    // Smooth logarithmic zoom across 12m ~ 85m (normalized across mouse wheels & trackpads)
+    let dy = Number(e.deltaY) || 0;
+    if (e.deltaMode === 1) dy *= 32;
+    else if (e.deltaMode === 2) dy *= 400;
+    const clamped = THREE.MathUtils.clamp(dy, -260, 260);
+    const zoomScale = Math.exp(clamped * 0.00115);
+    this.camTargetDist = THREE.MathUtils.clamp(this.camTargetDist * zoomScale, MIN_CAM_DIST, MAX_CAM_DIST);
+    return true;
+  }
+
+  handleDoubleClick(e) {
+    if (!e || !this._markEventHandled(e)) return false;
+    if (this._radialMode) return false;
+    return this._toggleBuildingCutawayAtScreen(e.clientX, e.clientY);
+  }
+
+  _syncVirtualCamera() {
+    const cosPitch = Math.cos(this.camTargetPitch);
+    const sinPitch = Math.sin(this.camTargetPitch);
+    const sinYaw = Math.sin(this.camTargetYaw);
+    const cosYaw = Math.cos(this.camTargetYaw);
+    this._virtualCamera.fov = this.fovYDeg;
+    this._virtualCamera.aspect = this.width / Math.max(1, this.height);
+    this._virtualCamera.updateProjectionMatrix();
+    this._virtualCamera.position.set(
+      this.camTargetFocus.x + sinYaw * cosPitch * this.camTargetDist,
+      this.camTargetFocus.y + sinPitch * this.camTargetDist,
+      this.camTargetFocus.z + cosYaw * cosPitch * this.camTargetDist,
+    );
+    this._virtualCamera.lookAt(this.camTargetFocus);
+    this._virtualCamera.updateMatrixWorld(true);
+  }
+
+  _computeGroundPanDelta(prevX, prevY, currX, currY, planeY) {
+    const rect = this.canvas.getBoundingClientRect();
+    const w = Math.max(1, rect.width || this.width);
+    const h = Math.max(1, rect.height || this.height);
+    this._syncVirtualCamera();
+    this._dragPlane.constant = -planeY;
+
+    this._ndc.set(((prevX - rect.left) / w) * 2 - 1, -((prevY - rect.top) / h) * 2 + 1);
+    this._raycaster.setFromCamera(this._ndc, this._virtualCamera);
+    const okPrev = this._raycaster.ray.intersectPlane(this._dragPlane, this._planeHitPrev);
+
+    this._ndc.set(((currX - rect.left) / w) * 2 - 1, -((currY - rect.top) / h) * 2 + 1);
+    this._raycaster.setFromCamera(this._ndc, this._virtualCamera);
+    const okCurr = this._raycaster.ray.intersectPlane(this._dragPlane, this._planeHitCurr);
+
+    if (!okPrev || !okCurr) return null;
+    const dx = this._planeHitPrev.x - this._planeHitCurr.x;
+    const dz = this._planeHitPrev.z - this._planeHitCurr.z;
+    const stepLen = Math.hypot(dx, dz);
+    if (!Number.isFinite(stepLen) || stepLen <= 1e-6) return null;
+    const maxStep = Math.max(12, this.camDist * 0.65);
+    const scale = stepLen > maxStep ? maxStep / stepLen : 1;
+    this._tmpVec3.set(dx * scale, 0, dz * scale);
+    return this._tmpVec3;
+  }
+
+  _clampFocusToBounds(vec) {
+    const b = CITY_MAP_BLUEPRINT.bounds;
+    vec.x = THREE.MathUtils.clamp(vec.x, b.minX - 10, b.maxX + 10);
+    vec.z = THREE.MathUtils.clamp(vec.z, b.minZ - 10, b.maxZ + 10);
+  }
+
+  /**
+   * Pick a visible 3D agent under screen coordinates (3D mesh raycast + generous 28px screen-space fallback).
+   */
+  pickAgentAtScreen(clientX, clientY) {
+    const rect = this.canvas.getBoundingClientRect();
+    const w = Math.max(1, rect.width || this.width);
+    const h = Math.max(1, rect.height || this.height);
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const nx = (sx / w) * 2 - 1;
+    const ny = -(sy / h) * 2 + 1;
+
+    // 1. Direct 3D raycast against visible character roots
+    const roots = [];
+    for (const entry of this.agents.values()) {
+      if (entry.rig.root.visible) roots.push(entry.rig.root);
+    }
+    if (roots.length > 0) {
+      this._ndc.set(nx, ny);
+      this._raycaster.setFromCamera(this._ndc, this.camera);
+      const hits = this._raycaster.intersectObjects(roots, true);
+      for (const hit of hits) {
+        if (!isObjectVisibleInHierarchy(hit.object)) continue;
+        let cur = hit.object;
+        while (cur) {
+          if (cur.userData?.agentId !== undefined) {
+            const entry = this.agents.get(cur.userData.agentId);
+            if (entry) {
+              return { agentId: entry.id, entry, worldPoint: hit.point.clone() };
+            }
+          }
+          cur = cur.parent;
+        }
+      }
+    }
+
+    // 2. Generous screen-space fallback (28px around projected torso/head) so slim cones click effortlessly
+    let best = null;
+    let bestScore = Infinity;
+    for (const entry of this.agents.values()) {
+      if (!entry.rig.root.visible) continue;
+      this._tmpProjVec.set(entry.currentPos.x, entry.currentPos.y + 0.92, entry.currentPos.z);
+      this._tmpProjVec.project(this.camera);
+      if (this._tmpProjVec.z < -1 || this._tmpProjVec.z > 1) continue;
+      const px = (this._tmpProjVec.x * 0.5 + 0.5) * w;
+      const py = (0.5 - this._tmpProjVec.y * 0.5) * h;
+      const distPx = Math.hypot(px - sx, py - sy);
+      if (distPx <= 28 && distPx < bestScore) {
+        bestScore = distPx;
+        best = { agentId: entry.id, entry, worldPoint: entry.currentPos.clone() };
+      }
+    }
+    return best;
+  }
+
+  _handleLeftClickOrDoubleClick(clientX, clientY) {
+    // 1. Single-click on a 3D agent ALWAYS takes priority (never accidentally cuts buildings!)
+    const pickedAgent = this.pickAgentAtScreen(clientX, clientY);
+    if (pickedAgent) {
+      this._lastLeftClick.timeMs = 0;
+      if (this._onAgentClick) {
+        this._onAgentClick(pickedAgent.agentId, pickedAgent.entry);
+      } else {
+        this.setSelectedAgents([pickedAgent.agentId]);
+      }
+      return;
+    }
+
+    // 2. Double-click detection on buildings (single click on building does NOT cutaway!)
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const hit = this.screenToGround(clientX, clientY);
+    const isDoubleClick =
+      nowMs - this._lastLeftClick.timeMs <= DOUBLE_CLICK_WINDOW_MS &&
+      Math.hypot(clientX - this._lastLeftClick.x, clientY - this._lastLeftClick.y) <= DOUBLE_CLICK_MAX_DIST_PX &&
+      this._lastLeftClick.buildingId === (hit?.buildingId ?? null);
+
+    if (isDoubleClick) {
+      this._lastLeftClick.timeMs = 0;
+      if (!this.options.disableBuildingCutawayClick) {
+        this._toggleBuildingCutawayAtHit(hit);
+      }
+    } else {
+      this._lastLeftClick = {
+        timeMs: nowMs,
+        x: clientX,
+        y: clientY,
+        buildingId: hit?.buildingId ?? null,
+      };
+    }
+  }
+
+  _toggleBuildingCutawayAtScreen(clientX, clientY) {
+    if (this.options.disableBuildingCutawayClick) return false;
+    const hit = this.screenToGround(clientX, clientY);
+    return this._toggleBuildingCutawayAtHit(hit);
+  }
+
+  _toggleBuildingCutawayAtHit(hit) {
     if (hit && hit.buildingId) {
       const sameTarget =
         this._cutaway.enabled &&
-        this._cutaway.buildingId === hit.buildingId &&
-        this._cutaway.floorIndex === hit.floorIndex;
+        !this._cutaway.auto &&
+        this._cutaway.buildingId === hit.buildingId;
 
       if (sameTarget) {
-        this._cutaway.enabled = false;
-        this._cutaway.buildingId = null;
-        this._cutaway.floorIndex = null;
+        this._cutaway = { enabled: false, buildingId: null, floorIndex: null, auto: false };
         this.city.setCutaway(false);
+        if (this.viewpointMode === 'cutaway') {
+          this.viewpointMode = 'district';
+          this._onViewpointChange?.(this.viewpointMode);
+        }
       } else {
-        this._cutaway.enabled = true;
-        this._cutaway.buildingId = hit.buildingId;
-        this._cutaway.floorIndex = hit.floorIndex;
-        this.city.setCutaway(true, hit.floorIndex, this.camera.position, [hit.buildingId]);
+        this._cutaway = {
+          enabled: true,
+          buildingId: hit.buildingId,
+          floorIndex: hit.floorIndex ?? null,
+          auto: false,
+        };
+        this.city.setCutaway(true, this._cutaway.floorIndex, this.camera.position, [hit.buildingId]);
       }
-    } else if (this._cutaway.enabled) {
-      this._cutaway.enabled = false;
-      this._cutaway.buildingId = null;
-      this._cutaway.floorIndex = null;
+      this._onBuildingCutaway?.(this._cutaway.enabled ? this._cutaway.buildingId : null, this._cutaway.floorIndex);
+      return true;
+    }
+
+    if (this._cutaway.enabled) {
+      this._cutaway = { enabled: false, buildingId: null, floorIndex: null, auto: false };
       this.city.setCutaway(false);
+      if (this.viewpointMode === 'cutaway') {
+        this.viewpointMode = 'district';
+        this._onViewpointChange?.(this.viewpointMode);
+      }
+      this._onBuildingCutaway?.(null, null);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Unified top-bar viewpoint mode controller:
+   *   - 'overview' (or 0): Macro city overview (58m / 56°), full roofs visible
+   *   - 'district' (or 1): Street tactical view (30m / 40°), full silhouettes
+   *   - 'cutaway'  (or 2): Interior cutaway view (28m / 44°), automatically cuts away building nearest camera focus
+   */
+  setViewpointMode(mode) {
+    const resolved = typeof mode === 'number'
+      ? (VIEWPOINT_ORDER[mode] || 'district')
+      : (VIEWPOINT_PRESETS[mode] ? mode : 'district');
+    const preset = VIEWPOINT_PRESETS[resolved];
+    this.viewpointMode = resolved;
+    this.camTargetDist = THREE.MathUtils.clamp(preset.dist, MIN_CAM_DIST, MAX_CAM_DIST);
+    this.camTargetPitch = THREE.MathUtils.clamp(
+      THREE.MathUtils.degToRad(preset.pitchDeg),
+      MIN_CAM_PITCH_RAD,
+      MAX_CAM_PITCH_RAD,
+    );
+
+    if (resolved === 'cutaway') {
+      this._cutaway = { enabled: true, buildingId: null, floorIndex: null, auto: true };
+      this._refreshAutoCenterCutaway();
+    } else {
+      this._cutaway = { enabled: false, buildingId: null, floorIndex: null, auto: false };
+      this.city.setCutaway(false);
+    }
+
+    this._onViewpointChange?.(resolved);
+    return resolved;
+  }
+
+  getViewpointMode() {
+    return this.viewpointMode;
+  }
+
+  setBuildingCutawayFloor(buildingId, floorIndex = -1) {
+    if (!buildingId || floorIndex < 0) {
+      this._cutaway = { enabled: false, buildingId: null, floorIndex: null, auto: false };
+      this.city.setCutaway(false);
+      return;
+    }
+    this._cutaway = { enabled: true, buildingId, floorIndex, auto: false };
+    this.city.setCutaway(true, floorIndex, this.camera.position, [buildingId]);
+    const b = this.city.buildings?.get?.(buildingId) || CITY_MAP_BLUEPRINT.buildings.find((x) => x.id === buildingId);
+    if (b) {
+      const bx = b.x ?? b.spec?.x ?? 0;
+      const bz = b.z ?? b.spec?.z ?? 0;
+      this.focusWorld(bx, getFloorY(floorIndex), bz);
+    }
+  }
+
+  _refreshAutoCenterCutaway() {
+    let bestBuilding = null;
+    let bestDist = Infinity;
+    for (const b of this.city.buildings) {
+      const d = Math.hypot(b.recipe.x - this.camFocus.x, b.recipe.z - this.camFocus.z);
+      if (d < bestDist) {
+        bestDist = d;
+        bestBuilding = b;
+      }
+    }
+    if (bestBuilding) {
+      this._cutaway.buildingId = bestBuilding.id;
+      this.city.setCutaway(true, this._cutaway.floorIndex, this.camera.position, [bestBuilding.id]);
+    }
+  }
+
+  // =========================================================================
+  // MOVE TARGET GUIDANCE LINES & DESTINATION HALOS
+  // =========================================================================
+
+  setMoveMarker(agentId, target) {
+    if (agentId == null) return;
+    if (!target) {
+      this._manualMoveTargets.delete(agentId);
+      return;
+    }
+    const rawY = Number.isFinite(Number(target.y))
+      ? Number(target.y)
+      : (typeof target.floorIndex === 'number' ? getFloorY(target.floorIndex) : GROUND_WALK_Y);
+    const elev = resolveElevatedWorldPos(Number(target.x) || 0, rawY, Number(target.z) || 0, {
+      buildingId: target.buildingId ?? null,
+      floorIndex: target.floorIndex ?? null,
+    });
+    this._manualMoveTargets.set(agentId, elev);
+  }
+
+  setMoveMarkers(agentIds, target) {
+    if (!Array.isArray(agentIds)) return;
+    for (const id of agentIds) {
+      this.setMoveMarker(id, target);
+    }
+  }
+
+  clearMoveMarker(agentId) {
+    this._manualMoveTargets.delete(agentId);
+  }
+
+  clearAllMoveMarkers() {
+    this._manualMoveTargets.clear();
+  }
+
+  _updateMoveGuides() {
+    const activeIds = new Set();
+
+    for (const [id, entry] of this.agents) {
+      if (!entry.rig.root.visible || entry.retreated) continue;
+      const manual = this._manualMoveTargets.get(id) || null;
+      const target = entry.snapshotMoveTarget || manual;
+      if (!target) continue;
+
+      const distXZ = Math.hypot(target.x - entry.currentPos.x, target.z - entry.currentPos.z);
+      if (distXZ < 0.85 && Math.abs(target.y - entry.currentPos.y) < 0.8) {
+        if (manual) this._manualMoveTargets.delete(id);
+        continue;
+      }
+
+      // Show guide for selected agents or agents with an explicit manual move order
+      const shouldShow = this._selectedAgentIds.has(id) || Boolean(manual);
+      if (!shouldShow) continue;
+
+      activeIds.add(id);
+      let guide = this._moveGuides.get(id);
+      if (!guide) {
+        guide = createMoveGuideRig(entry.factionColorHex || 0x1463f3);
+        this._moveGuideGroup.add(guide.group);
+        this._moveGuides.set(id, guide);
+      }
+
+      const startY = Math.max(entry.currentPos.y + 0.022, AGENT_LAYER_OFFSETS.MOVE_GUIDE_Y);
+      const endY = Math.max(target.y + 0.022, AGENT_LAYER_OFFSETS.MOVE_GUIDE_Y);
+
+      const posArr = guide.lineGeo.attributes.position.array;
+      posArr[0] = entry.currentPos.x;
+      posArr[1] = startY;
+      posArr[2] = entry.currentPos.z;
+      posArr[3] = target.x;
+      posArr[4] = endY;
+      posArr[5] = target.z;
+      guide.lineGeo.attributes.position.needsUpdate = true;
+      guide.line.computeLineDistances();
+
+      const col = entry.factionColorHex || 0x1463f3;
+      guide.lineMat.color.setHex(col);
+      guide.haloMat.color.setHex(col);
+      guide.pinMat.color.setHex(col);
+
+      guide.destGroup.position.set(target.x, endY, target.z);
+      const pulse = 1.0 + Math.sin(this._elapsed * 4.5) * 0.10;
+      guide.outerRing.scale.set(pulse, pulse, 1);
+      guide.pin.rotation.y = this._elapsed * 2.2;
+      guide.pin.position.y = 0.50 + Math.sin(this._elapsed * 3.8) * 0.08;
+      guide.group.visible = true;
+    }
+
+    for (const [id, guide] of this._moveGuides) {
+      if (!activeIds.has(id)) {
+        this._moveGuideGroup.remove(guide.group);
+        disposeObjectTree(guide.group);
+        this._moveGuides.delete(id);
+      }
     }
   }
 
@@ -548,36 +1376,50 @@ export class WorldRenderer {
     this._viewProjArray.set(this._viewProjMat4.elements);
   }
 
-  focusWorld(x, y = 0, z = 0) {
+  focusWorld(x, y = GROUND_WALK_Y, z = 0) {
+    this._panVelocity.set(0, 0, 0);
     if (x && typeof x === 'object') {
-      this.camTargetFocus.set(Number(x.x) || 0, Number(x.y) || 0, Number(x.z) || 0);
+      const fy = Number.isFinite(Number(x.y)) ? Math.max(Number(x.y), GROUND_WALK_Y) : GROUND_WALK_Y;
+      this.camTargetFocus.set(Number(x.x) || 0, fy, Number(x.z) || 0);
     } else {
-      this.camTargetFocus.set(Number(x) || 0, Number(y) || 0, Number(z) || 0);
+      const fy = Number.isFinite(Number(y)) ? Math.max(Number(y), GROUND_WALK_Y) : GROUND_WALK_Y;
+      this.camTargetFocus.set(Number(x) || 0, fy, Number(z) || 0);
     }
+    this._clampFocusToBounds(this.camTargetFocus);
   }
 
   setRadialMode(active, onWheelCallback = null) {
     this._radialMode = Boolean(active);
+    if (this._radialMode) {
+      this._panDrag.active = false;
+      this._panDrag.moved = false;
+    }
     if (typeof onWheelCallback === 'function') {
       this._onRadialWheel = onWheelCallback;
     } else if (!active && arguments.length >= 2) {
       this._onRadialWheel = null;
     }
+    this._updateCursorStyle();
   }
 
-  setRadialCursor({ active = false, x = 0, z = 0, radius = 3.5, colorHex = 0x22d3ee } = {}) {
+  setRadialCursor({ active = false, x = 0, y = null, z = 0, radius = 3.5, colorHex = 0x1463f3 } = {}) {
     this._radialState.active = Boolean(active);
     this._radialState.x = Number(x) || 0;
     this._radialState.z = Number(z) || 0;
+    const cursorY = Number.isFinite(Number(y)) && Number(y) > GROUND_LAYERS.BUILDING_GROUND_FLOOR_TOP
+      ? Number(y) + 0.018
+      : AGENT_LAYER_OFFSETS.RADIAL_CURSOR_Y;
+    this._radialState.y = cursorY;
     this._radialState.radius = Math.max(0.5, Number(radius) || 3.5);
-    this._radialState.colorHex = typeof colorHex === 'number' ? colorHex : 0x22d3ee;
+    this._radialState.colorHex = typeof colorHex === 'number' ? colorHex : 0x1463f3;
 
     this._radialCursor.group.visible = this._radialState.active;
     if (this._radialState.active) {
-      this._radialCursor.group.position.set(this._radialState.x, SIM_CONFIG.SIDEWALK_Y + 0.045, this._radialState.z);
+      this._radialCursor.group.position.set(this._radialState.x, this._radialState.y, this._radialState.z);
       this._radialCursor.group.scale.set(this._radialState.radius, 1, this._radialState.radius);
       this._radialCursor.ringMat.color.setHex(this._radialState.colorHex);
       this._radialCursor.fillMat.color.setHex(this._radialState.colorHex);
+      this._radialCursor.tickMat.color.setHex(this._radialState.colorHex);
     }
   }
 
@@ -633,7 +1475,7 @@ export class WorldRenderer {
     if (groundHit) {
       return {
         x: groundHit.x,
-        y: groundHit.y,
+        y: GROUND_WALK_Y,
         z: groundHit.z,
         buildingId: null,
         floorIndex: null,
@@ -642,7 +1484,7 @@ export class WorldRenderer {
 
     return {
       x: this.camFocus.x,
-      y: SIM_CONFIG.SIDEWALK_Y,
+      y: GROUND_WALK_Y,
       z: this.camFocus.z,
       buildingId: null,
       floorIndex: null,
@@ -652,13 +1494,14 @@ export class WorldRenderer {
   syncSnapshot(snapshot, events = []) {
     if (!snapshot || typeof snapshot !== 'object') return;
 
-    // 1. Day/Night sync
+    // 1. Day/Night & dynamic IBL environment intensity sync
     const dayPhase = snapshot.timePhase !== undefined
       ? Number(snapshot.timePhase)
       : (typeof snapshot.timeOfDay === 'number' && snapshot.timeOfDay > 1 ? snapshot.timeOfDay / 24 : snapshot.timeOfDay);
     if (typeof dayPhase === 'number' && Number.isFinite(dayPhase)) {
       const state = this.dayNight.setTimeOfDay(dayPhase);
       this.city.setNightIntensity(state.nightFactor);
+      this._updateEnvironmentIntensity(state.nightFactor);
     }
 
     // 2. Building ownership sync
@@ -687,13 +1530,31 @@ export class WorldRenderer {
       const factionColorHex = typeof a.colorHex === 'number' ? a.colorHex : getFactionColorHex(factionId);
       const pos = resolveWorldPos(a);
       const isRetreated = Boolean(a.retreated || a.alive === false || a.hidden);
+      const snapshotMoveTarget = resolveMoveTargetPos(a);
 
       let entry = this.agents.get(a.id);
       if (!entry) {
         const archetype = resolveArchetype(a);
         const rig = createCharacterModel(archetype, factionColorHex, { agentId: a.id });
+        rig.root.userData.agentId = a.id;
+
+        // Enable polygonOffset protection on rig's built-in ground rings so nothing ever Z-fights
+        for (const ringMat of [rig.baseRingMat, rig.guardRingMat, rig.preparedRingMat]) {
+          if (ringMat) {
+            ringMat.depthWrite = false;
+            ringMat.polygonOffset = true;
+            ringMat.polygonOffsetFactor = -2;
+            ringMat.polygonOffsetUnits = -2;
+          }
+        }
+
+        // Attach contact shadow disc (y_local = 0.006) and selection ring (y_local = 0.012)
+        const shadowDisc = createAgentShadowDisc();
+        rig.root.add(shadowDisc);
         const selectionRing = createSelectionRing();
+        selectionRing.outerMat.color.setHex(factionColorHex);
         rig.root.add(selectionRing.group);
+
         rig.root.position.set(pos.x, pos.y, pos.z);
         const heading = resolveHeadingRad(a, 0);
         rig.root.rotation.y = heading;
@@ -703,18 +1564,24 @@ export class WorldRenderer {
         entry = {
           id: a.id,
           rig,
+          shadowDisc,
           selectionRing,
           archetypeId: archetype.id,
           factionId,
           factionColorHex,
           currentPos: new THREE.Vector3(pos.x, pos.y, pos.z),
           targetPos: new THREE.Vector3(pos.x, pos.y, pos.z),
+          snapshotMoveTarget,
           currentHeading: heading,
           targetHeading: heading,
           retreated: isRetreated,
           retreatHideTimer: isRetreated ? 0 : 0.75,
           animState: 'idle',
           expression: 'idle',
+          actionLockState: null,
+          actionLockTimer: 0,
+          impulseOffset: new THREE.Vector3(),
+          impulseVel: new THREE.Vector3(),
         };
         this.agents.set(a.id, entry);
       } else {
@@ -722,6 +1589,7 @@ export class WorldRenderer {
           entry.factionColorHex = factionColorHex;
           entry.factionId = factionId;
           entry.rig.setFactionColor(factionColorHex);
+          entry.selectionRing.outerMat.color.setHex(factionColorHex);
         }
 
         // Redeploy snap: avoid sliding across map on respawn
@@ -732,47 +1600,57 @@ export class WorldRenderer {
           entry.retreatHideTimer = 0.75;
         }
         entry.targetPos.set(pos.x, pos.y, pos.z);
+        entry.snapshotMoveTarget = snapshotMoveTarget;
         entry.retreated = isRetreated;
       }
 
-      // Compute heading (explicit heading or movement delta)
-      const explicitHeading = resolveHeadingRad(a, null);
-      if (explicitHeading !== null) {
-        entry.targetHeading = explicitHeading;
+      // Compute heading (face combat opponent first, else explicit heading or movement delta)
+      const combatOpp = a.inCombat && a.targetAgentId ? this.agents.get(a.targetAgentId) : null;
+      if (combatOpp && !combatOpp.retreated) {
+        const cdx = combatOpp.currentPos.x - entry.currentPos.x;
+        const cdz = combatOpp.currentPos.z - entry.currentPos.z;
+        if (Math.hypot(cdx, cdz) > 0.05) {
+          entry.targetHeading = Math.atan2(cdx, cdz);
+        }
       } else {
-        const dx = entry.targetPos.x - entry.currentPos.x;
-        const dz = entry.targetPos.z - entry.currentPos.z;
-        if (Math.hypot(dx, dz) > 0.05) {
-          entry.targetHeading = Math.atan2(dx, dz);
+        const explicitHeading = resolveHeadingRad(a, null);
+        if (explicitHeading !== null) {
+          entry.targetHeading = explicitHeading;
+        } else {
+          const dx = entry.targetPos.x - entry.currentPos.x;
+          const dz = entry.targetPos.z - entry.currentPos.z;
+          if (Math.hypot(dx, dz) > 0.05) {
+            entry.targetHeading = Math.atan2(dx, dz);
+          }
         }
       }
 
-      // Determine combat/locomotion animState & expression
-      let nextState = ANIM_STATE_ALIAS[a.animState] || a.animState;
-      if (!nextState || !COMBAT_ANIM_STATES.includes(nextState)) {
-        if (isRetreated) nextState = 'retreat';
-        else if (a.staggered || a.broken) nextState = 'hit_recoil';
-        else if (a.guarding || a.phase === 'guard') nextState = 'guard';
-        else if (a.prepared || Number(a.preparedRemainingMs) > 0 || a.phase === 'prepared') nextState = 'prepared';
-        else if (a.phase === 'clash') nextState = 'clash_parry';
-        else if (a.phase === 'attacking') nextState = 'clash_strike';
-        else if (a.phase === 'declaring') nextState = 'clash_windup';
-        else if (entry.currentPos.distanceTo(entry.targetPos) > 0.08) nextState = 'move';
-        else nextState = 'idle';
-      }
+      // Determine base locomotion/stance animState (discrete combat beats override via actionLockTimer!)
+      let nextState = 'idle';
+      if (isRetreated) nextState = 'retreat';
+      else if (a.staggered || a.broken) nextState = 'hit_recoil';
+      else if (a.guarding || a.phase === 'guard') nextState = 'guard';
+      else if (a.prepared || Number(a.preparedRemainingMs) > 0 || a.phase === 'prepared') nextState = 'prepared';
+      else if (a.animState === 'move' || entry.currentPos.distanceTo(entry.targetPos) > 0.08) nextState = 'move';
+      else if (a.inCombat || a.phase === 'declaring' || a.phase === 'clash' || a.phase === 'attacking') nextState = 'prepared';
+      else nextState = 'idle';
 
       const nextExpr = EXPRESSION_ALIAS[a.expression] || a.expression || null;
-      if (entry.animState !== nextState || entry.expression !== nextExpr) {
-        entry.animState = nextState;
-        entry.expression = nextExpr;
-        entry.rig.setState(nextState, nextExpr ? { expression: nextExpr } : undefined);
-      } else if (nextExpr) {
-        entry.rig.setExpression(nextExpr);
+      if (entry.actionLockTimer <= 0 || isRetreated) {
+        if (entry.animState !== nextState || entry.expression !== nextExpr) {
+          entry.animState = nextState;
+          entry.expression = nextExpr;
+          entry.rig.setState(nextState, nextExpr ? { expression: nextExpr } : undefined);
+        } else if (nextExpr) {
+          entry.rig.setExpression(nextExpr);
+        }
       }
 
       if (isRetreated && entry.rig.root.visible && entry.animState !== 'retreat') {
+        entry.actionLockTimer = 0;
+        entry.actionLockState = null;
         entry.animState = 'retreat';
-        entry.rig.setState('retreat');
+        entry.rig.setState('retreat', { resetPhase: true });
       }
 
       entry.selectionRing.group.visible = this._selectedAgentIds.has(a.id) && entry.rig.root.visible;
@@ -784,33 +1662,70 @@ export class WorldRenderer {
         this.scene.remove(entry.rig.root);
         disposeObjectTree(entry.rig.root);
         this.agents.delete(id);
+        this._manualMoveTargets.delete(id);
       }
     }
 
-    // 4. Process events for transient 3D tracer / strike reactions
+    // 4. Process discrete combat events for crisp one-shot 3D clash/strike/recoil animations & lunge impulses
     if (Array.isArray(events)) {
+      const triggerOneShot = (entry, stateName, durationSec, expr, lungeDx = 0, lungeDz = 0) => {
+        if (!entry || entry.retreated) return;
+        entry.actionLockState = stateName;
+        entry.actionLockTimer = durationSec;
+        entry.animState = stateName;
+        entry.rig.setState(stateName, { resetPhase: true, expression: expr });
+        if (Math.abs(lungeDx) > 1e-4 || Math.abs(lungeDz) > 1e-4) {
+          entry.impulseOffset.set(lungeDx, 0, lungeDz);
+        }
+      };
+
       for (const ev of events) {
         if (!ev) continue;
         const actorId = ev.actorId ?? ev.actor;
         const targetId = ev.targetId ?? ev.target;
-        if (ev.type === 'hit' && actorId && targetId) {
-          const atk = this.agents.get(actorId);
-          const def = this.agents.get(targetId);
-          if (atk && def) {
-            const dx = def.currentPos.x - atk.currentPos.x;
-            const dz = def.currentPos.z - atk.currentPos.z;
-            if (Math.hypot(dx, dz) > 1e-3) {
-              atk.targetHeading = Math.atan2(dx, dz);
-            }
-            if (atk.rig.weaponBundle?.firearmVFX) {
-              atk.rig.triggerTracerTo(def.currentPos);
-            }
+        const atk = actorId ? this.agents.get(actorId) : null;
+        const def = targetId ? this.agents.get(targetId) : null;
+
+        if (ev.type === 'engage' && atk && def) {
+          const dx = def.currentPos.x - atk.currentPos.x;
+          const dz = def.currentPos.z - atk.currentPos.z;
+          const dist = Math.hypot(dx, dz) || 1;
+          atk.targetHeading = Math.atan2(dx, dz);
+          triggerOneShot(atk, 'clash_windup', 0.34, 'battle', (dx / dist) * 0.12, (dz / dist) * 0.12);
+          if (!ev.unopposed) {
+            def.targetHeading = Math.atan2(-dx, -dz);
+            triggerOneShot(def, 'clash_windup', 0.34, 'battle', -(dx / dist) * 0.12, -(dz / dist) * 0.12);
           }
+        } else if (ev.type === 'clash' && atk && def) {
+          const dx = def.currentPos.x - atk.currentPos.x;
+          const dz = def.currentPos.z - atk.currentPos.z;
+          const dist = Math.hypot(dx, dz) || 1;
+          const nx = dx / dist;
+          const nz = dz / dist;
+          atk.targetHeading = Math.atan2(dx, dz);
+          def.targetHeading = Math.atan2(-dx, -dz);
+          const atkWon = ev.winnerId === actorId || ev.winner === actorId;
+          const defWon = ev.winnerId === targetId || ev.winner === targetId;
+          triggerOneShot(atk, atkWon ? 'clash_strike' : 'clash_parry', 0.42, 'battle', nx * 0.38, nz * 0.38);
+          triggerOneShot(def, defWon ? 'clash_strike' : 'clash_parry', 0.42, 'battle', -nx * 0.38, -nz * 0.38);
+        } else if (ev.type === 'hit' && atk && def) {
+          const dx = def.currentPos.x - atk.currentPos.x;
+          const dz = def.currentPos.z - atk.currentPos.z;
+          const dist = Math.hypot(dx, dz) || 1;
+          const nx = dx / dist;
+          const nz = dz / dist;
+          atk.targetHeading = Math.atan2(dx, dz);
+          if (atk.rig.weaponBundle?.firearmVFX) {
+            atk.rig.triggerTracerTo(def.currentPos);
+          }
+          const isMelee = !atk.rig.weaponBundle?.firearmVFX;
+          triggerOneShot(atk, 'clash_strike', 0.44, 'battle', isMelee ? nx * 0.42 : -nx * 0.1, isMelee ? nz * 0.42 : -nz * 0.1);
+          triggerOneShot(def, 'hit_recoil', 0.36, 'shocked', nx * 0.28, nz * 0.28);
         }
       }
     }
 
-    // 5. Dropped resource pickups sync
+    // 5. Dropped resource pickups sync (strictly above max outdoor ground)
     const dropList = Array.isArray(snapshot.drops) ? snapshot.drops : [];
     const activeDropIds = new Set();
     for (const d of dropList) {
@@ -821,8 +1736,12 @@ export class WorldRenderer {
       const resourceType = d.resourceType || d.type || (ammoAmt > 0 && !(energyAmt > 0) ? 'ammo' : 'pure_energy');
       const amount = d.amount ?? (resourceType === 'ammo' ? ammoAmt : energyAmt) ?? 10;
       const dx = Number(d.x ?? d.position?.x) || 0;
-      const dy = Number.isFinite(Number(d.y ?? d.position?.y)) ? Number(d.y ?? d.position?.y) : SIM_CONFIG.SIDEWALK_Y;
+      const rawDy = Number.isFinite(Number(d.y ?? d.position?.y)) ? Number(d.y ?? d.position?.y) : GROUND_WALK_Y;
       const dz = Number(d.z ?? d.position?.z) || 0;
+      const dropPos = resolveElevatedWorldPos(dx, rawDy, dz, {
+        buildingId: d.buildingId ?? d.position?.buildingId ?? null,
+        floorIndex: d.floorIndex ?? d.position?.floorIndex ?? null,
+      });
 
       let dropEntry = this.drops.get(d.id);
       if (!dropEntry || dropEntry.resourceType !== resourceType) {
@@ -831,12 +1750,12 @@ export class WorldRenderer {
           disposeObjectTree(dropEntry.model.group);
         }
         const model = createDroppedResourceModel(resourceType, amount);
-        model.group.position.set(dx, dy, dz);
+        model.group.position.set(dropPos.x, dropPos.y, dropPos.z);
         this.scene.add(model.group);
         dropEntry = { id: d.id, model, resourceType };
         this.drops.set(d.id, dropEntry);
       } else {
-        dropEntry.model.group.position.set(dx, dy, dz);
+        dropEntry.model.group.position.set(dropPos.x, dropPos.y, dropPos.z);
       }
     }
 
@@ -853,7 +1772,7 @@ export class WorldRenderer {
     const safeDt = Math.min(0.1, Math.max(0.0001, Number(dt) || 0.016));
     this._elapsed += safeDt;
 
-    // 1. WASD / Arrow smooth camera panning along camera ground XZ basis
+    // 1. Zoom-adaptive WASD / Arrow smooth camera panning
     let panRight = 0;
     let panFwd = 0;
     if (this._keysDown.has('KeyA') || this._keysDown.has('ArrowLeft')) panRight -= 1;
@@ -865,44 +1784,69 @@ export class WorldRenderer {
       const len = Math.hypot(panRight, panFwd);
       panRight /= len;
       panFwd /= len;
-      const panSpeed = 16 + this.camDist * 0.45;
-      // Camera looks from (+sinYaw, +cosYaw) toward origin => ground forward is (-sinYaw, -cosYaw)
+      const panSpeed = Math.max(10, this.camDist * 0.72);
       this._camForwardXZ.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
       this._camRightXZ.set(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
       this.camTargetFocus.addScaledVector(this._camRightXZ, panRight * panSpeed * safeDt);
       this.camTargetFocus.addScaledVector(this._camForwardXZ, panFwd * panSpeed * safeDt);
-      const b = CITY_MAP_BLUEPRINT.bounds;
-      this.camTargetFocus.x = THREE.MathUtils.clamp(this.camTargetFocus.x, b.minX - 8, b.maxX + 8);
-      this.camTargetFocus.z = THREE.MathUtils.clamp(this.camTargetFocus.z, b.minZ - 8, b.maxZ + 8);
+      this._clampFocusToBounds(this.camTargetFocus);
+      this._panVelocity.set(0, 0, 0);
+    } else if (!this._panDrag.active && this._panVelocity.lengthSq() > 0.01) {
+      // Silky post-drag inertia glide
+      this.camTargetFocus.addScaledVector(this._panVelocity, safeDt);
+      this._clampFocusToBounds(this.camTargetFocus);
+      const decay = Math.exp(-safeDt * 9.5);
+      this._panVelocity.multiplyScalar(decay);
+      if (this._panVelocity.lengthSq() <= 0.02) {
+        this._panVelocity.set(0, 0, 0);
+      }
     }
 
-    // 2. Smooth camera damping
-    const camLerp = 1 - Math.exp(-safeDt * 12);
-    this.camFocus.lerp(this.camTargetFocus, camLerp);
-    this.camYaw += shortestAngleDiff(this.camYaw, this.camTargetYaw) * camLerp;
-    this.camPitch += (this.camTargetPitch - this.camPitch) * camLerp;
-    this.camDist += (this.camTargetDist - this.camDist) * camLerp;
+    // 2. Smooth camera damping (snappier ground-lock while actively dragging LMB!)
+    const focusRate = this._panDrag.active && this._panDrag.moved ? 28 : 13;
+    const focusLerp = 1 - Math.exp(-safeDt * focusRate);
+    const orbitLerp = 1 - Math.exp(-safeDt * 14);
+    const zoomLerp = 1 - Math.exp(-safeDt * 11);
+
+    this.camFocus.lerp(this.camTargetFocus, focusLerp);
+    this.camYaw += shortestAngleDiff(this.camYaw, this.camTargetYaw) * orbitLerp;
+    this.camPitch += (this.camTargetPitch - this.camPitch) * orbitLerp;
+    this.camDist += (this.camTargetDist - this.camDist) * zoomLerp;
     this._applyCameraTransform();
 
-    // Keep active cutaway faces dynamically aligned with orbiting camera
-    if (this._cutaway.enabled && this._cutaway.buildingId) {
-      this.city.setCutaway(true, this._cutaway.floorIndex, this.camera.position, [this._cutaway.buildingId]);
+    // Keep cutaway faces dynamically aligned with camera (and auto-select center building in 'cutaway' mode)
+    if (this._cutaway.enabled) {
+      if (this._cutaway.auto) {
+        this._refreshAutoCenterCutaway();
+      } else if (this._cutaway.buildingId) {
+        this.city.setCutaway(true, this._cutaway.floorIndex, this.camera.position, [this._cutaway.buildingId]);
+      }
     }
 
-    // 3. Day/night & city animations
+    // 3. Day/night, IBL environment intensity & city animations
     const dnState = this.dayNight.update(safeDt);
     if (dnState) {
       this.city.setNightIntensity(dnState.nightFactor);
+      this._updateEnvironmentIntensity(dnState.nightFactor);
     }
     this.city.update(safeDt);
 
-    // 4. Interpolate agents & step modular CharacterRigs
+    // 4. Interpolate agents, decay clash lunge impulses & step modular CharacterRigs
     const posLerp = 1 - Math.exp(-safeDt * 14);
     const rotLerp = 1 - Math.exp(-safeDt * 14);
+    const impulseDecay = Math.exp(-safeDt * 10.5);
     for (const [id, entry] of this.agents) {
       entry.currentPos.lerp(entry.targetPos, posLerp);
       entry.currentHeading += shortestAngleDiff(entry.currentHeading, entry.targetHeading) * rotLerp;
-      entry.rig.root.position.copy(entry.currentPos);
+      if (entry.actionLockTimer > 0) {
+        entry.actionLockTimer = Math.max(0, entry.actionLockTimer - safeDt);
+      }
+      entry.impulseOffset.multiplyScalar(impulseDecay);
+      entry.rig.root.position.set(
+        entry.currentPos.x + entry.impulseOffset.x,
+        entry.currentPos.y + entry.impulseOffset.y,
+        entry.currentPos.z + entry.impulseOffset.z,
+      );
       entry.rig.root.rotation.y = entry.currentHeading;
 
       if (entry.retreated) {
@@ -921,24 +1865,27 @@ export class WorldRenderer {
         entry.rig.update(safeDt);
         if (entry.selectionRing.group.visible) {
           entry.selectionRing.ticks.rotation.y = this._elapsed * 1.1;
-          const pulse = 0.72 + Math.sin(this._elapsed * 4.2) * 0.22;
+          const pulse = 0.74 + Math.sin(this._elapsed * 4.2) * 0.20;
           entry.selectionRing.outerMat.opacity = pulse;
         }
       }
     }
 
-    // 5. Animate dropped pickups
+    // 5. Update selected agents' move target dotted guide lines & destination halos
+    this._updateMoveGuides();
+
+    // 6. Animate dropped pickups
     for (const dropEntry of this.drops.values()) {
       dropEntry.model.update(safeDt);
     }
 
-    // 6. Animate radial cursor if visible
+    // 7. Animate radial cursor if visible
     if (this._radialCursor.group.visible) {
       this._radialCursor.bracketGroup.rotation.y = this._elapsed * 0.9;
-      this._radialCursor.fillMat.opacity = 0.11 + Math.sin(this._elapsed * 4.0) * 0.04;
+      this._radialCursor.fillMat.opacity = 0.12 + Math.sin(this._elapsed * 4.0) * 0.04;
     }
 
-    // 7. Render 3D scene
+    // 8. Render 3D scene
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -978,13 +1925,13 @@ export class WorldRenderer {
       window.removeEventListener('keydown', this._onKeyDown);
       window.removeEventListener('keyup', this._onKeyUp);
       window.removeEventListener('blur', this._onBlur);
-      window.removeEventListener('pointermove', this._onPointerMove);
-      window.removeEventListener('pointerup', this._onPointerUp);
+      window.removeEventListener('pointermove', this._onWindowPointerMove);
+      window.removeEventListener('pointerup', this._onWindowPointerUp);
       window.removeEventListener('pointercancel', this._onBlur);
     }
-    this.canvas.removeEventListener('pointerdown', this._onPointerDown);
-    this.canvas.removeEventListener('contextmenu', this._onContextMenu);
-    this.canvas.removeEventListener('wheel', this._onWheel);
+    this.canvas.removeEventListener('pointerdown', this._onCanvasPointerDown);
+    this.canvas.removeEventListener('contextmenu', this._onCanvasContextMenu);
+    this.canvas.removeEventListener('wheel', this._onCanvasWheel);
 
     for (const entry of this.agents.values()) {
       disposeObjectTree(entry.rig.root);
@@ -994,6 +1941,15 @@ export class WorldRenderer {
       disposeObjectTree(drop.model.group);
     }
     this.drops.clear();
+    for (const guide of this._moveGuides.values()) {
+      disposeObjectTree(guide.group);
+    }
+    this._moveGuides.clear();
+
+    if (this._envRenderTarget) {
+      this._envRenderTarget.dispose();
+      this._envRenderTarget = null;
+    }
 
     disposeObjectTree(this.city.root);
     disposeObjectTree(this.dayNight.group);
