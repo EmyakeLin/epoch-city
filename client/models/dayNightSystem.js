@@ -221,20 +221,21 @@ export class DayNightSystem {
     this.cycleDuration = options.cycleDuration ?? SIM_CONFIG.DAY_CYCLE_SECONDS;
     this.timeOfDay = wrap01(options.initialTimeOfDay ?? 0.42);
     this.autoAdvance = options.autoAdvance !== false;
-    this.orbitRadius = options.orbitRadius ?? 140;
+    this.orbitRadius = options.orbitRadius ?? 220;
+    this._shadowCenter = new THREE.Vector3(0, 0, 0);
     this._elapsed = 0;
 
     this.group = new THREE.Group();
     this.group.name = 'day_night_system';
 
-    // Orbital Sun DirectionalLight
+    // Orbital Sun DirectionalLight (camera-following 1024x1024 shadow frustum for sharp 60 FPS shadows across 440m city)
     this.sunLight = new THREE.DirectionalLight(0xfffcf5, 2.9);
     this.sunLight.name = 'sun_directional_light';
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 340;
-    const d = 105;
+    this.sunLight.shadow.camera.far = 480;
+    const d = 82;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
@@ -288,7 +289,7 @@ export class DayNightSystem {
       depthWrite: false,
       fog: false,
     });
-    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(420, 32, 20), skyMat);
+    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(680, 32, 20), skyMat);
     this.skyDome.name = 'procedural_sky_dome';
     this.skyDome.frustumCulled = false;
     this.group.add(this.skyDome);
@@ -364,12 +365,14 @@ export class DayNightSystem {
 
     const sunDir = this.skyUniforms.uSunDir.value;
     sunDir.set(sunHoriz, sunElev, tiltZ).normalize();
-    this.sunLight.position.copy(sunDir).multiplyScalar(this.orbitRadius);
+    this.sunLight.target.position.copy(this._shadowCenter);
+    this.sunLight.position.copy(sunDir).multiplyScalar(this.orbitRadius).add(this._shadowCenter);
 
     // Moon sits opposite the sun with slightly shifted azimuth
     const moonDir = this.skyUniforms.uMoonDir.value;
     moonDir.set(-sunHoriz, -sunElev, -tiltZ * 0.85).normalize();
-    this.moonLight.position.copy(moonDir).multiplyScalar(this.orbitRadius);
+    this.moonLight.target.position.copy(this._shadowCenter);
+    this.moonLight.position.copy(moonDir).multiplyScalar(this.orbitRadius).add(this._shadowCenter);
 
     // Smooth nightFactor: 0.0 during bright daytime (sunElev >= 0.26), 1.0 during full night (sunElev <= -0.14)
     const nightFactor = 1.0 - THREE.MathUtils.smoothstep(sunElev, -0.16, 0.28);
@@ -410,6 +413,18 @@ export class DayNightSystem {
       fogColorHex: this.fog.color.getHex(),
     };
     return this.lastState;
+  }
+
+  setShadowFocus(x = 0, z = 0) {
+    // Snap shadow center to 2m grid to prevent shadow edge swimming while panning across the 440m city
+    const sx = Math.round((Number(x) || 0) * 0.5) * 2;
+    const sz = Math.round((Number(z) || 0) * 0.5) * 2;
+    if (this._shadowCenter.x === sx && this._shadowCenter.z === sz) return;
+    this._shadowCenter.set(sx, 0, sz);
+    const sunDir = this.skyUniforms.uSunDir.value;
+    this.sunLight.target.position.copy(this._shadowCenter);
+    this.sunLight.position.copy(sunDir).multiplyScalar(this.orbitRadius).add(this._shadowCenter);
+    this.sunLight.target.updateMatrixWorld();
   }
 
   /**

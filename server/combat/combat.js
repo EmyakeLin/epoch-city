@@ -247,7 +247,8 @@
         SET_PASSIVE:act(2,(h,v)=>{h.passive=v;}),ANNOUNCE_ENGAGE:act(2,(x,ambush)=>{
           const [l,h]=x.actions;x.source.phase=h?"clash":"attacking";if(h)x.target.phase="clash";
           emit("engage",x.source,x.target,{exchange:x.id,passive:!!h?.passive,unopposed:!x.paired,ambush,
-            duration:r.engageMs,skill:l.skill.name,reply:h?.skill.name??null});
+            duration:r.engageMs,skill:l.skill.name,skillId:l.skill.id,skillType:l.skill.type,
+            reply:h?.skill.name??null,replySkillId:h?.skill.id??null,replySkillType:h?.skill.type??null});
         }),
         RESTORE_BALANCE:act(2,(a,x)=>{a.balance=a.maxBalance;if(a.rest){a.rest.balance=a.balance;a.rest.at=time;}a.broken=false;a.phase="attacking";emit("recover",a,null,{exchange:x.id,duration:r.engageMs});}),
         VALID_EXCHANGE:read(1,valid),DICE_LEFT:read(1,h=>h.dice.length>0),DICE_COUNT:read(1,h=>h.dice.length),
@@ -255,7 +256,9 @@
           score:rule.query("clashScore",{self:h.actor,passive:h.passive,score:Math.max(...dice.map(d=>d.final))})})),
         REPORT_CLASH:observer(f=>{const {left,right,l,r:rr,win,x}=f;
           x.clashCount=(x.clashCount||0)+1;left.lastPool=l.dice;right.lastPool=rr.dice;
-          emit("clash",left.actor,right.actor,{exchange:x.id,clashCount:x.clashCount,left:l.dice.map(d=>d.final),right:rr.dice.map(d=>d.final),
+          emit("clash",left.actor,right.actor,{exchange:x.id,clashCount:x.clashCount,
+            leftSkillId:left.skill.id,rightSkillId:right.skill.id,
+            left:l.dice.map(d=>d.final),right:rr.dice.map(d=>d.final),
             leftDice:l.dice,rightDice:rr.dice,leftScore:l.score,rightScore:rr.score,passive:right.passive,leftLocked:!!left.locked,
             rightLocked:!!right.locked,winner:win?.actor.id??null,broken:win?[f.lost.actor.id]:[],duration:r.clashMs});}),
         RESET_TIES:act(1,x=>{x.ties=0;}),COUNT_TIE:read(1,x=>++x.ties),
@@ -266,7 +269,8 @@
         DAMAGE_ZONES:read(4,(h,b,d,c)=>rule.damageZones(h,b,d,c)),SHOCK_FACTOR:read(1,a=>rule.query("shockFactor",{self:a,balanceRatio:a.balance/a.maxBalance})),
         REPORT_HIT:observer(f=>{const {action:h,other,rolled:d,critical,zones,damage,shock}=f;
           h.hitRolls=h.hitRolls||[];h.hitRolls.push(d.final);
-          emit("hit",h.actor,other,{exchange:h.exchange,skill:h.skill.name,roll:d.final,die:d,kind:d.kind,critical,
+          emit("hit",h.actor,other,{exchange:h.exchange,skill:h.skill.name,skillId:h.skill.id,skillType:h.skill.type,
+            dieIndex:f.index??0,diceTotal:h.dice.length,roll:d.final,die:d,kind:d.kind,critical,
             attackLevel:zones.attackLevel,zones:zones.zones,damage,shock,duration:r.hitMs});}),
         DAMAGE_HP:act(3,(h,b,n)=>rule.loseHp(b,n,{other:h.actor,cause:"hit",exchange:h.exchange})),
         DAMAGE_BALANCE:act(2,(b,n)=>rule.shock(b,n)),HIT_HOOK:act(4,(h,b,i,d)=>rule.fire("hit",h,b,{first:i===0,last:i===h.dice.length-1,roll:d.final})),

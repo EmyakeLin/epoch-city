@@ -39,10 +39,11 @@ import {
   BUILDING_FLOOR_SURFACE_OFFSET,
   getFactionColorHex,
 } from '../models/index.js';
+import { optimizeCityForRealtime, TacticalFXEngine } from './tacticalFX.js';
 
 const DEFAULT_FOV_Y_DEG = 44;
 const MIN_CAM_DIST = 12;
-const MAX_CAM_DIST = 85;
+const MAX_CAM_DIST = 95;
 const MIN_CAM_PITCH_RAD = THREE.MathUtils.degToRad(24);
 const MAX_CAM_PITCH_RAD = THREE.MathUtils.degToRad(72);
 const DEFAULT_CAM_PITCH_RAD = THREE.MathUtils.degToRad(40);
@@ -595,7 +596,7 @@ export class WorldRenderer {
       powerPreference: 'high-performance',
     });
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = options.toneMappingExposure ?? 1.18;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -605,17 +606,19 @@ export class WorldRenderer {
     this.width = Math.max(1, initW);
     this.height = Math.max(1, initH);
 
-    this.camera = new THREE.PerspectiveCamera(this.fovYDeg, this.width / this.height, 0.5, 600);
-    this._virtualCamera = new THREE.PerspectiveCamera(this.fovYDeg, this.width / this.height, 0.5, 600);
+    this.camera = new THREE.PerspectiveCamera(this.fovYDeg, this.width / this.height, 0.5, 960);
+    this._virtualCamera = new THREE.PerspectiveCamera(this.fovYDeg, this.width / this.height, 0.5, 960);
     this.scene = new THREE.Scene();
 
     // Procedural PMREMGenerator IBL environment (zero external assets; dynamically scaled by nightFactor!)
     this._envRenderTarget = null;
     this._initProceduralEnvironment();
 
-    // Build modular city (12 buildings, strict monotonic non-coplanar ground)
+    // Build modular city (24 buildings across 440m x 340m, strict monotonic non-coplanar ground)
     this.city = assembleCityFromBlueprint(CITY_MAP_BLUEPRINT);
     this.scene.add(this.city.root);
+    this._cityOptStats = optimizeCityForRealtime(this.city, this.renderer);
+    this.tacticalFX = new TacticalFXEngine(this.scene, this.city);
 
     // Continuous 24h day/night lighting & sky dome
     this.dayNight = createDayNightSystem(this.scene, {
@@ -709,6 +712,8 @@ export class WorldRenderer {
     this._camForwardXZ = new THREE.Vector3();
     this._camRightXZ = new THREE.Vector3();
     this._elapsed = 0;
+    this._hasBeatSync = false;
+    this._frameCounter = 0;
 
     this._applyCameraTransform();
     this.resize(this.width, this.height);
@@ -850,9 +855,6 @@ export class WorldRenderer {
       return true;
     }
     if (e.button === 0) {
-      if (this._radialMode) {
-        return false;
-      }
       this._panDrag.active = true;
       this._panDrag.pointerId = e.pointerId ?? null;
       this._panDrag.startX = e.clientX;
@@ -889,7 +891,7 @@ export class WorldRenderer {
       consumed = true;
     }
 
-    if (this._panDrag.active && !this._radialMode) {
+    if (this._panDrag.active) {
       const distFromStart = Math.hypot(e.clientX - this._panDrag.startX, e.clientY - this._panDrag.startY);
       if (!this._panDrag.moved && distFromStart >= CLICK_DRAG_THRESHOLD_PX) {
         this._panDrag.moved = true;
@@ -1364,7 +1366,7 @@ export class WorldRenderer {
     const h = Math.max(1, Math.round(height));
     this.width = w;
     this.height = h;
-    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 1.5) : 1;
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
 
@@ -1402,7 +1404,7 @@ export class WorldRenderer {
     this._updateCursorStyle();
   }
 
-  setRadialCursor({ active = false, x = 0, y = null, z = 0, radius = 3.5, colorHex = 0x1463f3 } = {}) {
+  setRadialCursor({ active = false, x = 0, y = null, z = 0, radius = 3.6, colorHex = 0x1463f3, capturedAgents = [] } = {}) {
     this._radialState.active = Boolean(active);
     this._radialState.x = Number(x) || 0;
     this._radialState.z = Number(z) || 0;
@@ -1410,17 +1412,23 @@ export class WorldRenderer {
       ? Number(y) + 0.018
       : AGENT_LAYER_OFFSETS.RADIAL_CURSOR_Y;
     this._radialState.y = cursorY;
-    this._radialState.radius = Math.max(0.5, Number(radius) || 3.5);
+    this._radialState.radius = Math.max(0.5, Number(radius) || 3.6);
     this._radialState.colorHex = typeof colorHex === 'number' ? colorHex : 0x1463f3;
 
-    this._radialCursor.group.visible = this._radialState.active;
-    if (this._radialState.active) {
-      this._radialCursor.group.position.set(this._radialState.x, this._radialState.y, this._radialState.z);
-      this._radialCursor.group.scale.set(this._radialState.radius, 1, this._radialState.radius);
-      this._radialCursor.ringMat.color.setHex(this._radialState.colorHex);
-      this._radialCursor.fillMat.color.setHex(this._radialState.colorHex);
-      this._radialCursor.tickMat.color.setHex(this._radialState.colorHex);
+    // Delegate visual rendering to silky TacticalFXEngine soft aura + magnetic tethers!
+    this._radialCursor.group.visible = false;
+    if (this.tacticalFX) {
+      return this.tacticalFX.setSelectionField({
+        active: this._radialState.active,
+        x: this._radialState.x,
+        y: this._radialState.y,
+        z: this._radialState.z,
+        radius: this._radialState.radius,
+        colorHex: this._radialState.colorHex,
+        capturedAgents,
+      });
     }
+    return 0;
   }
 
   setSelectedAgents(agentIds) {
@@ -1435,7 +1443,49 @@ export class WorldRenderer {
     }
   }
 
-  screenToGround(clientX, clientY) {
+  setDestinationPreview(opts) {
+    if (this.tacticalFX) this.tacticalFX.setDestinationPreview(opts);
+  }
+
+  setHoveredAgent(agentId) {
+    if (this.tacticalFX) this.tacticalFX.setHoveredAgent(agentId);
+  }
+
+  setBeaconAgent(agentId) {
+    if (this.tacticalFX) this.tacticalFX.setBeaconAgent(agentId);
+  }
+
+  setHoveredBuilding(buildingIdOrObj) {
+    if (!this.tacticalFX) return;
+    if (!buildingIdOrObj) {
+      this.tacticalFX.setHoveredBuilding(null);
+      return;
+    }
+    const b = typeof buildingIdOrObj === 'string'
+      ? this.city.buildingsById.get(buildingIdOrObj)
+      : buildingIdOrObj;
+    this.tacticalFX.setHoveredBuilding(b || null);
+  }
+
+  spawnShockwave(opts) {
+    if (this.tacticalFX) this.tacticalFX.spawnShockwave(opts);
+  }
+
+  spawnOperationConfirmBurst(opType, agentIds, targetPos = null) {
+    if (!this.tacticalFX) return;
+    const list = [];
+    for (const id of agentIds || []) {
+      const e = this.agents.get(id);
+      if (e) list.push(e);
+    }
+    this.tacticalFX.spawnOperationConfirmBurst(opType, list, targetPos);
+  }
+
+  addTrauma(amount, wx = null, wz = null) {
+    if (this.tacticalFX) this.tacticalFX.addTrauma(amount, wx, wz, this.camFocus);
+  }
+
+  screenToGround(clientX, clientY, options = {}) {
     const rect = this.canvas.getBoundingClientRect();
     const w = Math.max(1, rect.width || this.width);
     const h = Math.max(1, rect.height || this.height);
@@ -1443,6 +1493,25 @@ export class WorldRenderer {
     const ny = -((clientY - rect.top) / h) * 2 + 1;
     this._ndc.set(nx, ny);
     this._raycaster.setFromCamera(this._ndc, this.camera);
+
+    // Step 1 radial selection: strictly intersect ground/active-cutaway-floor plane so cursor NEVER jumps onto roofs!
+    if (options.groundPlaneOnly) {
+      const activeFloorY = (this._cutaway.enabled && typeof this._cutaway.floorIndex === 'number' && this._cutaway.floorIndex >= 0)
+        ? (getFloorY(this._cutaway.floorIndex) + BUILDING_FLOOR_SURFACE_OFFSET)
+        : GROUND_WALK_Y;
+      this._dragPlane.constant = -activeFloorY;
+      const hitPt = this._raycaster.ray.intersectPlane(this._dragPlane, this._planeHit);
+      if (hitPt) {
+        return {
+          x: hitPt.x,
+          y: activeFloorY,
+          z: hitPt.z,
+          buildingId: null,
+          floorIndex: this._cutaway.enabled ? this._cutaway.floorIndex : null,
+        };
+      }
+      return { x: this.camFocus.x, y: activeFloorY, z: this.camFocus.z, buildingId: null, floorIndex: null };
+    }
 
     const hits = this._raycaster.intersectObjects(this._buildingRoots, true);
     for (const hit of hits) {
@@ -1567,21 +1636,39 @@ export class WorldRenderer {
           shadowDisc,
           selectionRing,
           archetypeId: archetype.id,
+          weaponType: archetype.weaponType,
+          isRanged: Boolean(archetype.isRanged),
           factionId,
           factionColorHex,
           currentPos: new THREE.Vector3(pos.x, pos.y, pos.z),
+          prevPos: new THREE.Vector3(pos.x, pos.y, pos.z),
           targetPos: new THREE.Vector3(pos.x, pos.y, pos.z),
           snapshotMoveTarget,
           currentHeading: heading,
+          prevHeading: heading,
           targetHeading: heading,
           retreated: isRetreated,
-          retreatHideTimer: isRetreated ? 0 : 0.75,
+          retreatHideTimer: isRetreated ? 0 : 0.78,
+          inBuilding: Boolean(a.buildingId),
+          inCombat: Boolean(a.inCombat),
+          staggered: Boolean(a.staggered || a.broken),
+          guarding: Boolean(a.guarding || a.phase === 'guard'),
+          prepared: Boolean(a.prepared || Number(a.preparedRemainingMs) > 0 || a.phase === 'prepared'),
+          balanceRatio: Math.max(0, Math.min(1, (Number(a.balance ?? 100)) / Math.max(1, Number(a.maxBalance ?? 100)))),
+          ammo: Number(a.ammo ?? 0),
+          maxAmmo: Number(a.maxAmmo ?? archetype.baseStats?.maxAmmo ?? 0),
+          prevSpeedXZ: 0,
+          smoothAccelFwd: 0,
           animState: 'idle',
           expression: 'idle',
           actionLockState: null,
           actionLockTimer: 0,
           impulseOffset: new THREE.Vector3(),
           impulseVel: new THREE.Vector3(),
+          clashSpacingOffset: new THREE.Vector3(),
+          clashSpacingTarget: new THREE.Vector3(),
+          activeBeatClip: null,
+          beatLockTimer: 0,
         };
         this.agents.set(a.id, entry);
       } else {
@@ -1592,13 +1679,47 @@ export class WorldRenderer {
           entry.selectionRing.outerMat.color.setHex(factionColorHex);
         }
 
-        // Redeploy snap: avoid sliding across map on respawn
+        // Redeploy snap + sky drop-in animation!
         if (entry.retreated && !isRetreated) {
           entry.currentPos.set(pos.x, pos.y, pos.z);
+          entry.prevPos.set(pos.x, pos.y, pos.z);
           entry.rig.root.position.copy(entry.currentPos);
           entry.rig.root.visible = true;
-          entry.retreatHideTimer = 0.75;
+          entry.retreatHideTimer = 0.78;
+          entry.rig.playTactical('deploy', { blendInSec: 0.02 });
         }
+
+        const nextStaggered = Boolean(a.staggered || a.broken);
+        const nextGuarding = Boolean(a.guarding || a.phase === 'guard');
+        const nextPrepared = Boolean(a.prepared || Number(a.preparedRemainingMs) > 0 || a.phase === 'prepared');
+        const nextAmmo = Number(a.ammo ?? entry.ammo);
+        const nextMaxAmmo = Number(a.maxAmmo ?? entry.maxAmmo);
+
+        // State-transition flourishes (guard plant, prepared burst, firearm refill snap, stagger collapse)
+        if (!isRetreated) {
+          if (!entry.staggered && nextStaggered) {
+            entry.rig.playTactical('stagger_break', { blendInSec: 0.04 });
+            entry.rig.triggerHitstop(80, 1.3);
+          } else if (entry.staggered && !nextStaggered && a.hp > 0) {
+            entry.rig.playTactical('recover', { blendInSec: 0.05 });
+          } else if (!entry.guarding && nextGuarding) {
+            entry.rig.playTactical('guard_plant', { blendInSec: 0.05 });
+          } else if (!entry.prepared && nextPrepared && !a.inCombat) {
+            entry.rig.playTactical('prepared_burst', { blendInSec: 0.05 });
+          } else if (nextMaxAmmo > 0 && nextAmmo - entry.ammo >= 3 && !a.inCombat) {
+            entry.rig.playTactical('reload_snap', { blendInSec: 0.05 });
+          }
+        }
+
+        entry.staggered = nextStaggered;
+        entry.guarding = nextGuarding;
+        entry.prepared = nextPrepared;
+        entry.inBuilding = Boolean(a.buildingId);
+        entry.inCombat = Boolean(a.inCombat);
+        entry.balanceRatio = Math.max(0, Math.min(1, (Number(a.balance ?? 100)) / Math.max(1, Number(a.maxBalance ?? 100))));
+        entry.ammo = nextAmmo;
+        entry.maxAmmo = nextMaxAmmo;
+
         entry.targetPos.set(pos.x, pos.y, pos.z);
         entry.snapshotMoveTarget = snapshotMoveTarget;
         entry.retreated = isRetreated;
@@ -1625,32 +1746,31 @@ export class WorldRenderer {
         }
       }
 
-      // Determine base locomotion/stance animState (discrete combat beats override via actionLockTimer!)
-      let nextState = 'idle';
-      if (isRetreated) nextState = 'retreat';
-      else if (a.staggered || a.broken) nextState = 'hit_recoil';
-      else if (a.guarding || a.phase === 'guard') nextState = 'guard';
-      else if (a.prepared || Number(a.preparedRemainingMs) > 0 || a.phase === 'prepared') nextState = 'prepared';
-      else if (a.animState === 'move' || entry.currentPos.distanceTo(entry.targetPos) > 0.08) nextState = 'move';
-      else if (a.inCombat || a.phase === 'declaring' || a.phase === 'clash' || a.phase === 'attacking') nextState = 'prepared';
-      else nextState = 'idle';
+      // Determine Layer 1 base locomotion/stance (beat clips & tactical flourishes override cleanly via priority!)
+      let baseStance = 'idle';
+      if (isRetreated) baseStance = 'retreat';
+      else if (entry.staggered) baseStance = 'staggered';
+      else if (entry.guarding) baseStance = 'guard';
+      else if (entry.prepared) baseStance = 'prepared';
+      else if (a.animState === 'move' || entry.currentPos.distanceTo(entry.targetPos) > 0.08) baseStance = 'move';
+      else if (a.inCombat || a.phase === 'declaring' || a.phase === 'clash' || a.phase === 'attacking') baseStance = 'combat_ready';
+      else baseStance = 'idle';
 
       const nextExpr = EXPRESSION_ALIAS[a.expression] || a.expression || null;
-      if (entry.actionLockTimer <= 0 || isRetreated) {
-        if (entry.animState !== nextState || entry.expression !== nextExpr) {
-          entry.animState = nextState;
-          entry.expression = nextExpr;
-          entry.rig.setState(nextState, nextExpr ? { expression: nextExpr } : undefined);
-        } else if (nextExpr) {
-          entry.rig.setExpression(nextExpr);
+      if (isRetreated) {
+        if (entry.rig.root.visible && entry.animState !== 'retreat') {
+          entry.actionLockTimer = 0;
+          entry.actionLockState = null;
+          entry.animState = 'retreat';
+          entry.rig.clearBeatSync();
+          entry.rig.playTactical('retreat_ko', { holdAtEnd: true, blendInSec: 0.06 });
         }
-      }
-
-      if (isRetreated && entry.rig.root.visible && entry.animState !== 'retreat') {
-        entry.actionLockTimer = 0;
-        entry.actionLockState = null;
-        entry.animState = 'retreat';
-        entry.rig.setState('retreat', { resetPhase: true });
+      } else {
+        if (entry.animState !== baseStance || entry.expression !== nextExpr) {
+          entry.animState = baseStance;
+          entry.expression = nextExpr;
+          entry.rig.setBaseStance(baseStance, entry.beatLockTimer > 0 ? null : nextExpr);
+        }
       }
 
       entry.selectionRing.group.visible = this._selectedAgentIds.has(a.id) && entry.rig.root.visible;
@@ -1666,19 +1786,11 @@ export class WorldRenderer {
       }
     }
 
-    // 4. Process discrete combat events for crisp one-shot 3D clash/strike/recoil animations & lunge impulses
+    // 4. Process discrete combat & tactical events
+    //    When `this._hasBeatSync` is true, ClashOverlay's exact beat clock drives clash/hit timing!
+    //    Non-exchange tactical events (`break`, `burst`, `recover`, `intercept`, `retreat`, `deploy`, `collect`)
+    //    fire immediately for instant tactile feedback.
     if (Array.isArray(events)) {
-      const triggerOneShot = (entry, stateName, durationSec, expr, lungeDx = 0, lungeDz = 0) => {
-        if (!entry || entry.retreated) return;
-        entry.actionLockState = stateName;
-        entry.actionLockTimer = durationSec;
-        entry.animState = stateName;
-        entry.rig.setState(stateName, { resetPhase: true, expression: expr });
-        if (Math.abs(lungeDx) > 1e-4 || Math.abs(lungeDz) > 1e-4) {
-          entry.impulseOffset.set(lungeDx, 0, lungeDz);
-        }
-      };
-
       for (const ev of events) {
         if (!ev) continue;
         const actorId = ev.actorId ?? ev.actor;
@@ -1686,41 +1798,87 @@ export class WorldRenderer {
         const atk = actorId ? this.agents.get(actorId) : null;
         const def = targetId ? this.agents.get(targetId) : null;
 
+        if (ev.type === 'retreat' && atk) {
+          const isPlanned = ev.cause === 'planned';
+          atk.actionLockTimer = 0;
+          atk.beatLockTimer = 0;
+          atk.animState = 'retreat';
+          atk.rig.clearBeatSync();
+          atk.rig.playTactical(isPlanned ? 'retreat_planned' : 'retreat_ko', { holdAtEnd: true, blendInSec: 0.05 });
+          const fwdX = Math.sin(atk.currentHeading);
+          const fwdZ = Math.cos(atk.currentHeading);
+          atk.impulseOffset.set(-fwdX * (isPlanned ? 0.40 : 0.30), 0, -fwdZ * (isPlanned ? 0.40 : 0.30));
+          continue;
+        }
+
+        if (ev.type === 'deploy' && atk && !atk.retreated) {
+          atk.rig.playTactical('deploy', { blendInSec: 0.02 });
+          continue;
+        }
+
+        if (ev.type === 'break' && atk && !atk.retreated) {
+          atk.rig.clearBeatSync();
+          atk.rig.playTactical('stagger_break', { blendInSec: 0.04 });
+          atk.rig.triggerHitstop(85, 1.4);
+          continue;
+        }
+
+        if (ev.type === 'burst' && def && !def.retreated) {
+          this._applyDirectionalRecoil(atk, def, 'blunt', 1.45, 76);
+          this.addTrauma(0.36, def.currentPos.x, def.currentPos.z);
+          this.spawnShockwave({ x: def.currentPos.x, y: def.currentPos.y, z: def.currentPos.z, colorHex: 0xf59e0b, startR: 0.4, endR: 3.4, duration: 0.45, withPillar: false });
+          continue;
+        }
+
+        if (ev.type === 'recover' && atk && !atk.retreated) {
+          atk.rig.playTactical('recover', { blendInSec: 0.05 });
+          continue;
+        }
+
+        if (ev.type === 'intercept' && atk && !atk.retreated) {
+          if (def) {
+            const dx = def.currentPos.x - atk.currentPos.x;
+            const dz = def.currentPos.z - atk.currentPos.z;
+            const d = Math.hypot(dx, dz) || 1;
+            atk.targetHeading = Math.atan2(dx, dz);
+            atk.impulseOffset.set((dx / d) * 0.28, 0, (dz / d) * 0.28);
+          }
+          atk.rig.playTactical('intercept', { blendInSec: 0.04 });
+          atk.rig.triggerHitstop(42, 1.0);
+          continue;
+        }
+
+        if ((ev.type === 'collect' || ev.type === 'salvage') && atk && !atk.retreated) {
+          const gainedAmmo = Number(ev.ammo || 0) > 0 && atk.isRanged;
+          atk.rig.playTactical(gainedAmmo ? 'reload_snap' : 'pickup', { blendInSec: 0.05 });
+          this.spawnShockwave({ x: atk.currentPos.x, y: atk.currentPos.y, z: atk.currentPos.z, colorHex: gainedAmmo ? 0xf59e0b : 0x38bdf8, startR: 0.35, endR: 2.2, duration: 0.42, withPillar: true });
+          continue;
+        }
+
         if (ev.type === 'engage' && atk && def) {
           const dx = def.currentPos.x - atk.currentPos.x;
           const dz = def.currentPos.z - atk.currentPos.z;
-          const dist = Math.hypot(dx, dz) || 1;
           atk.targetHeading = Math.atan2(dx, dz);
-          triggerOneShot(atk, 'clash_windup', 0.34, 'battle', (dx / dist) * 0.12, (dz / dist) * 0.12);
           if (!ev.unopposed) {
             def.targetHeading = Math.atan2(-dx, -dz);
-            triggerOneShot(def, 'clash_windup', 0.34, 'battle', -(dx / dist) * 0.12, -(dz / dist) * 0.12);
           }
-        } else if (ev.type === 'clash' && atk && def) {
-          const dx = def.currentPos.x - atk.currentPos.x;
-          const dz = def.currentPos.z - atk.currentPos.z;
-          const dist = Math.hypot(dx, dz) || 1;
-          const nx = dx / dist;
-          const nz = dz / dist;
-          atk.targetHeading = Math.atan2(dx, dz);
-          def.targetHeading = Math.atan2(-dx, -dz);
-          const atkWon = ev.winnerId === actorId || ev.winner === actorId;
-          const defWon = ev.winnerId === targetId || ev.winner === targetId;
-          triggerOneShot(atk, atkWon ? 'clash_strike' : 'clash_parry', 0.42, 'battle', nx * 0.38, nz * 0.38);
-          triggerOneShot(def, defWon ? 'clash_strike' : 'clash_parry', 0.42, 'battle', -nx * 0.38, -nz * 0.38);
-        } else if (ev.type === 'hit' && atk && def) {
-          const dx = def.currentPos.x - atk.currentPos.x;
-          const dz = def.currentPos.z - atk.currentPos.z;
-          const dist = Math.hypot(dx, dz) || 1;
-          const nx = dx / dist;
-          const nz = dz / dist;
-          atk.targetHeading = Math.atan2(dx, dz);
-          if (atk.rig.weaponBundle?.firearmVFX) {
-            atk.rig.triggerTracerTo(def.currentPos);
+          if (!this._hasBeatSync) {
+            const dist = Math.hypot(dx, dz) || 1;
+            atk.impulseOffset.set((dx / dist) * 0.14, 0, (dz / dist) * 0.14);
+            atk.rig.setBaseStance('combat_ready', 'battle');
+            if (!ev.unopposed) {
+              def.impulseOffset.set(-(dx / dist) * 0.14, 0, -(dz / dist) * 0.14);
+              def.rig.setBaseStance('combat_ready', 'battle');
+            }
           }
-          const isMelee = !atk.rig.weaponBundle?.firearmVFX;
-          triggerOneShot(atk, 'clash_strike', 0.44, 'battle', isMelee ? nx * 0.42 : -nx * 0.1, isMelee ? nz * 0.42 : -nz * 0.1);
-          triggerOneShot(def, 'hit_recoil', 0.36, 'shocked', nx * 0.28, nz * 0.28);
+          continue;
+        }
+
+        // Fallback standalone choreography when ClashOverlay beat-sync is not attached
+        if (!this._hasBeatSync && ev.type === 'clash' && atk && def) {
+          this._playFallbackClash(atk, def, ev);
+        } else if (!this._hasBeatSync && ev.type === 'hit' && atk && def) {
+          this._playFallbackHit(atk, def, ev);
         }
       }
     }
@@ -1768,9 +1926,276 @@ export class WorldRenderer {
     }
   }
 
-  render(dt = 0.016) {
+  /**
+   * Compute local-space hit direction and trigger Layer 3 directional spring recoil + knockback impulse.
+   */
+  _applyDirectionalRecoil(atk, def, dmgType = 'slash', power = 1.0, hitstopMs = 45) {
+    if (!def || def.retreated) return;
+    let nx = -Math.sin(def.currentHeading);
+    let nz = -Math.cos(def.currentHeading);
+    if (atk) {
+      const dx = def.currentPos.x - atk.currentPos.x;
+      const dz = def.currentPos.z - atk.currentPos.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 1e-3) {
+        nx = dx / d;
+        nz = dz / d;
+      }
+    }
+    const defFwdX = Math.sin(def.currentHeading);
+    const defFwdZ = Math.cos(def.currentHeading);
+    const defRightX = defFwdZ;
+    const defRightZ = -defFwdX;
+    // localFwd < 0 means struck from the front; > 0 means backstabbed!
+    const localFwd = -(nx * defFwdX + nz * defFwdZ);
+    const localRight = nx * defRightX + nz * defRightZ;
+
+    def.rig.triggerDirectionalHitRecoil(localFwd, localRight, dmgType, power, hitstopMs);
+    const kb = (dmgType === 'blunt' ? 0.34 : 0.24) * Math.min(1.4, power);
+    def.impulseOffset.x += nx * kb;
+    def.impulseOffset.z += nz * kb;
+  }
+
+  /**
+   * Clamp visual lunge impulse so two combatants NEVER violate `AGENT_COLLISION_RADIUS * 2 = 1.30m`!
+   */
+  _applySafeLunge(actor, target, fwdMeters, strafeMeters = 0) {
+    if (!actor || actor.retreated) return;
+    let nx = Math.sin(actor.currentHeading);
+    let nz = Math.cos(actor.currentHeading);
+    let dist = 10;
+    if (target) {
+      const dx = target.currentPos.x - actor.currentPos.x;
+      const dz = target.currentPos.z - actor.currentPos.z;
+      dist = Math.hypot(dx, dz) || 1;
+      nx = dx / dist;
+      nz = dz / dist;
+    }
+    let clampedFwd = fwdMeters;
+    if (target && clampedFwd > 0) {
+      const maxSafeFwd = Math.max(0, dist - (SIM_CONFIG.AGENT_COLLISION_RADIUS * 2.0 + 0.04));
+      clampedFwd = Math.min(clampedFwd, maxSafeFwd * 0.65);
+    }
+    const rx = nz;
+    const rz = -nx;
+    actor.impulseOffset.set(nx * clampedFwd + rx * strafeMeters, 0, nz * clampedFwd + rz * strafeMeters);
+  }
+
+  _playFallbackClash(atk, def, ev) {
+    const dx = def.currentPos.x - atk.currentPos.x;
+    const dz = def.currentPos.z - atk.currentPos.z;
+    atk.targetHeading = Math.atan2(dx, dz);
+    def.targetHeading = Math.atan2(-dx, -dz);
+    const atkId = ev.actorId ?? ev.actor;
+    const defId = ev.targetId ?? ev.target;
+    const winnerId = ev.winnerId ?? ev.winner ?? null;
+    const cc = ev.clashCount || 1;
+    const atkOut = !winnerId ? 'tie' : (winnerId === atkId ? 'win' : 'lose');
+    const defOut = !winnerId ? 'tie' : (winnerId === defId ? 'win' : 'lose');
+    const atkClip = atk.rig.playClash(atkOut, cc);
+    const defClip = def.rig.playClash(defOut, cc);
+    if (atk.isRanged) atk.rig.triggerTracerTo(def.currentPos);
+    if (def.isRanged) def.rig.triggerTracerTo(atk.currentPos);
+    this._applySafeLunge(atk, def, atkClip?.lungeMeters ?? 0.28);
+    this._applySafeLunge(def, atk, defClip?.lungeMeters ?? 0.28);
+  }
+
+  _playFallbackHit(atk, def, ev) {
+    const dx = def.currentPos.x - atk.currentPos.x;
+    const dz = def.currentPos.z - atk.currentPos.z;
+    atk.targetHeading = Math.atan2(dx, dz);
+    if (atk.isRanged) atk.rig.triggerTracerTo(def.currentPos);
+    const clip = atk.rig.playSkillHit(ev.skillId, ev.skillName ?? ev.skill, ev.dieIndex ?? 0, ev.diceTotal ?? null);
+    const crit = Boolean(ev.crit ?? ev.critical);
+    const hs = (clip?.hitstopMs ?? 45) + (crit ? 15 : 0);
+    this._applySafeLunge(atk, def, clip?.lungeMeters ?? 0.34, clip?.strafeMeters ?? 0);
+    atk.rig.triggerHitstop(hs, crit ? 1.25 : 1.0);
+    this._applyDirectionalRecoil(atk, def, ev.dmgType || ev.kind || 'slash', crit ? 1.35 : 1.0, hs);
+  }
+
+  /**
+   * Layer 4: Synchronize all 3D combatants to `ClashOverlay`'s authoritative beat clock & single-frame triggers!
+   */
+  _applyBeatSyncFrame(beatSyncFrame) {
+    if (!beatSyncFrame) return;
+
+    // Reset spacing targets cleanly each frame; active melee clash pairs set desired micro-step below
+    for (const entry of this.agents.values()) {
+      entry.clashSpacingTarget.set(0, 0, 0);
+    }
+
+    // 1. Handle exact single-frame choreography triggers (BEAT_START / CLASH_IMPACT / CLASH_SHATTER / ATTACK_STRIKE / BEAT_END)
+    const triggers = beatSyncFrame.triggers;
+    if (Array.isArray(triggers)) {
+      for (let i = 0; i < triggers.length; i++) {
+        const tr = triggers[i];
+        if (!tr) continue;
+
+        if (tr.type === 'BEAT_START') {
+          if (tr.beatKind === 'clash') {
+            const left = tr.leftId ? this.agents.get(tr.leftId) : null;
+            const right = tr.rightId ? this.agents.get(tr.rightId) : null;
+            if (left && right && !left.retreated && !right.retreated) {
+              const dx = right.currentPos.x - left.currentPos.x;
+              const dz = right.currentPos.z - left.currentPos.z;
+              left.targetHeading = Math.atan2(dx, dz);
+              right.targetHeading = Math.atan2(-dx, -dz);
+              if (left.isRanged) left.rig.triggerTracerTo(right.currentPos);
+              if (right.isRanged) right.rig.triggerTracerTo(left.currentPos);
+
+              const cc = tr.clashCount || 1;
+              const lOut = tr.tie ? 'tie' : (tr.winnerId === tr.leftId ? 'win' : 'lose');
+              const rOut = tr.tie ? 'tie' : (tr.winnerId === tr.rightId ? 'win' : 'lose');
+              left.activeBeatClip = left.rig.playClash(lOut, cc, { beatSynced: true, blendInSec: 0.05 });
+              right.activeBeatClip = right.rig.playClash(rOut, cc, { beatSynced: true, blendInSec: 0.05 });
+              left.beatLockTimer = 0.9;
+              right.beatLockTimer = 0.9;
+            }
+          } else if (tr.beatKind === 'hit') {
+            const atk = tr.attackerId ? this.agents.get(tr.attackerId) : null;
+            const def = tr.targetId ? this.agents.get(tr.targetId) : null;
+            if (atk && !atk.retreated) {
+              if (def && !def.retreated) {
+                const dx = def.currentPos.x - atk.currentPos.x;
+                const dz = def.currentPos.z - atk.currentPos.z;
+                atk.targetHeading = Math.atan2(dx, dz);
+                if (atk.isRanged) atk.rig.triggerTracerTo(def.currentPos);
+              }
+              atk.activeBeatClip = atk.rig.playSkillHit(tr.skillId, tr.skillName, tr.dieIndex, tr.diceTotal, {
+                beatSynced: true,
+                blendInSec: 0.05,
+              });
+              atk.beatLockTimer = 0.7;
+            }
+          }
+        } else if (tr.type === 'CLASH_IMPACT') {
+          const left = tr.leftId ? this.agents.get(tr.leftId) : null;
+          const right = tr.rightId ? this.agents.get(tr.rightId) : null;
+          if (left && right && !left.retreated && !right.retreated) {
+            const esc = Math.min(4, tr.clashCount || 1);
+            const hs = 48 + esc * 5;
+            const surge = 0.24 + esc * 0.03;
+            if (!left.isRanged) this._applySafeLunge(left, right, surge);
+            else this._applySafeLunge(left, right, -0.10);
+            if (!right.isRanged) this._applySafeLunge(right, left, surge);
+            else this._applySafeLunge(right, left, -0.10);
+            left.rig.triggerHitstop(hs, 1.0 + esc * 0.12);
+            right.rig.triggerHitstop(hs, 1.0 + esc * 0.12);
+            this.addTrauma(0.14 + esc * 0.03, (left.currentPos.x + right.currentPos.x) * 0.5, (left.currentPos.z + right.currentPos.z) * 0.5);
+          }
+        } else if (tr.type === 'CLASH_SHATTER') {
+          const left = tr.leftId ? this.agents.get(tr.leftId) : null;
+          const right = tr.rightId ? this.agents.get(tr.rightId) : null;
+          if (left && right && !left.retreated && !right.retreated) {
+            if (tr.tie) {
+              this._applySafeLunge(left, right, -0.22);
+              this._applySafeLunge(right, left, -0.22);
+            } else {
+              const win = tr.winnerId === tr.leftId ? left : right;
+              const lose = win === left ? right : left;
+              if (!win.isRanged) this._applySafeLunge(win, lose, 0.28);
+              this._applyDirectionalRecoil(win, lose, 'blunt', 0.95, 35);
+              lose.rig.setExpression('shocked');
+              this.addTrauma(0.22, lose.currentPos.x, lose.currentPos.z);
+            }
+          }
+        } else if (tr.type === 'ATTACK_STRIKE') {
+          const atk = tr.attackerId ? this.agents.get(tr.attackerId) : null;
+          const def = tr.targetId ? this.agents.get(tr.targetId) : null;
+          if (atk && !atk.retreated) {
+            const clip = atk.activeBeatClip;
+            const baseHs = clip?.hitstopMs ?? 45;
+            const hs = baseHs + (tr.critical ? 15 : 0) + (tr.triggeredStagger ? 30 : 0);
+            if (def && !def.retreated && atk.isRanged) {
+              atk.rig.triggerTracerTo(def.currentPos);
+            }
+            this._applySafeLunge(atk, def, clip?.lungeMeters ?? (atk.isRanged ? -0.12 : 0.36), clip?.strafeMeters ?? 0);
+            atk.rig.triggerHitstop(hs, tr.critical ? 1.3 : 1.0);
+
+            if (def && !def.retreated) {
+              const power = (tr.triggeredStagger ? 1.5 : tr.critical ? 1.3 : 1.0);
+              this._applyDirectionalRecoil(atk, def, tr.dmgType || 'slash', power, hs);
+              if (tr.triggeredStagger) {
+                def.rig.clearBeatSync();
+                def.rig.playTactical('stagger_break', { blendInSec: 0.03 });
+                this.addTrauma(0.42, def.currentPos.x, def.currentPos.z);
+              } else if (tr.critical) {
+                this.addTrauma(0.26, def.currentPos.x, def.currentPos.z);
+              }
+            }
+          }
+        } else if (tr.type === 'BEAT_END') {
+          const left = tr.leftId ? this.agents.get(tr.leftId) : null;
+          const right = tr.rightId ? this.agents.get(tr.rightId) : null;
+          if (left) {
+            left.rig.clearBeatSync();
+            left.activeBeatClip = null;
+            left.beatLockTimer = 0;
+          }
+          if (right) {
+            right.rig.clearBeatSync();
+            right.activeBeatClip = null;
+            right.beatLockTimer = 0;
+          }
+        }
+      }
+    }
+
+    // 2. Continuously scrub active beat clips & maintain safe visual clash spacing
+    const exchanges = beatSyncFrame.exchanges;
+    if (Array.isArray(exchanges)) {
+      const minPairDist = SIM_CONFIG.AGENT_COLLISION_RADIUS * 2.0 + 0.04; // 1.34m > 1.30m strict redline!
+      for (let i = 0; i < exchanges.length; i++) {
+        const bx = exchanges[i];
+        if (bx.beatKind === 'clash') {
+          const left = bx.leftId ? this.agents.get(bx.leftId) : null;
+          const right = bx.rightId ? this.agents.get(bx.rightId) : null;
+          if (left && right && !left.retreated && !right.retreated) {
+            const dx = right.currentPos.x - left.currentPos.x;
+            const dz = right.currentPos.z - left.currentPos.z;
+            const dist = Math.hypot(dx, dz) || 1;
+            left.targetHeading = Math.atan2(dx, dz);
+            right.targetHeading = Math.atan2(-dx, -dz);
+            left.rig.scrubBeatNormT(bx.normT);
+            right.rig.scrubBeatNormT(bx.normT);
+
+            // Visual micro-step for close-quarters melee clashes (never violates 1.34m floor!)
+            if (!left.isRanged && !right.isRanged && dist < 3.6 && dist > minPairDist) {
+              const idealDist = (left.weaponType === 'halberd' || right.weaponType === 'halberd') ? 2.02 : 1.72;
+              const delta = THREE.MathUtils.clamp((dist - idealDist) * 0.35, -0.22, 0.32);
+              const maxAllowed = Math.max(0, (dist - minPairDist) * 0.45);
+              const shift = Math.min(delta, maxAllowed);
+              const nx = dx / dist;
+              const nz = dz / dist;
+              left.clashSpacingTarget.set(nx * shift, 0, nz * shift);
+              right.clashSpacingTarget.set(-nx * shift, 0, -nz * shift);
+            }
+          }
+        } else if (bx.beatKind === 'hit') {
+          const atk = bx.attackerId ? this.agents.get(bx.attackerId) : null;
+          const def = bx.targetId ? this.agents.get(bx.targetId) : null;
+          if (atk && !atk.retreated) {
+            if (def && !def.retreated) {
+              const dx = def.currentPos.x - atk.currentPos.x;
+              const dz = def.currentPos.z - atk.currentPos.z;
+              atk.targetHeading = Math.atan2(dx, dz);
+            }
+            atk.rig.scrubBeatNormT(bx.normT);
+          }
+        }
+      }
+    }
+  }
+
+  render(dt = 0.016, beatSyncFrame = null) {
     const safeDt = Math.min(0.1, Math.max(0.0001, Number(dt) || 0.016));
     this._elapsed += safeDt;
+    this._frameCounter++;
+
+    if (beatSyncFrame) {
+      this._hasBeatSync = true;
+      this._applyBeatSyncFrame(beatSyncFrame);
+    }
 
     // 1. Zoom-adaptive WASD / Arrow smooth camera panning
     let panRight = 0;
@@ -1813,6 +2238,9 @@ export class WorldRenderer {
     this.camPitch += (this.camTargetPitch - this.camPitch) * orbitLerp;
     this.camDist += (this.camTargetDist - this.camDist) * zoomLerp;
     this._applyCameraTransform();
+    if (this.dayNight?.setShadowFocus) {
+      this.dayNight.setShadowFocus(this.camFocus.x, this.camFocus.z);
+    }
 
     // Keep cutaway faces dynamically aligned with camera (and auto-select center building in 'cutaway' mode)
     if (this._cutaway.enabled) {
@@ -1831,21 +2259,57 @@ export class WorldRenderer {
     }
     this.city.update(safeDt);
 
-    // 4. Interpolate agents, decay clash lunge impulses & step modular CharacterRigs
+    // 4. Interpolate agents, feed Layer 1 motion telemetry, decay impulses & step 4-Layer CharacterRigs
     const posLerp = 1 - Math.exp(-safeDt * 14);
-    const rotLerp = 1 - Math.exp(-safeDt * 14);
-    const impulseDecay = Math.exp(-safeDt * 10.5);
+    const rotLerp = 1 - Math.exp(-safeDt * 16);
+    const impulseDecay = Math.exp(-safeDt * 9.8);
+    const spacingLerp = 1 - Math.exp(-safeDt * 12);
+    const invDt = 1 / safeDt;
+    const baseLod = this.camDist > 58 ? 2 : this.camDist > 38 ? 1 : 0;
+
     for (const [id, entry] of this.agents) {
+      entry.prevPos.copy(entry.currentPos);
+      entry.prevHeading = entry.currentHeading;
+
       entry.currentPos.lerp(entry.targetPos, posLerp);
       entry.currentHeading += shortestAngleDiff(entry.currentHeading, entry.targetHeading) * rotLerp;
       if (entry.actionLockTimer > 0) {
         entry.actionLockTimer = Math.max(0, entry.actionLockTimer - safeDt);
       }
+      if (entry.beatLockTimer > 0) {
+        entry.beatLockTimer = Math.max(0, entry.beatLockTimer - safeDt);
+        if (entry.beatLockTimer === 0) entry.rig.clearBeatSync();
+      }
+
+      // Compute Layer 1 velocity, forward acceleration & turn yaw-rate (ZERO heap allocations!)
+      const vx = (entry.currentPos.x - entry.prevPos.x) * invDt;
+      const vy = (entry.currentPos.y - entry.prevPos.y) * invDt;
+      const vz = (entry.currentPos.z - entry.prevPos.z) * invDt;
+      const speedXZ = Math.hypot(vx, vz);
+      const rawAccel = (speedXZ - entry.prevSpeedXZ) * invDt;
+      entry.smoothAccelFwd += (rawAccel - entry.smoothAccelFwd) * Math.min(1, safeDt * 12);
+      entry.prevSpeedXZ = speedXZ;
+      const yawVel = shortestAngleDiff(entry.prevHeading, entry.currentHeading) * invDt;
+
+      const ammoRatio = entry.maxAmmo > 0 ? entry.ammo / entry.maxAmmo : 1.0;
+      entry.rig.setMotionTelemetry(
+        speedXZ,
+        vy,
+        entry.smoothAccelFwd,
+        yawVel,
+        entry.inBuilding,
+        entry.balanceRatio,
+        ammoRatio,
+      );
+
       entry.impulseOffset.multiplyScalar(impulseDecay);
+      entry.clashSpacingOffset.lerp(entry.clashSpacingTarget, spacingLerp);
+
+      const hopY = this.tacticalFX ? this.tacticalFX.getAgentHopOffset(id) : 0;
       entry.rig.root.position.set(
-        entry.currentPos.x + entry.impulseOffset.x,
-        entry.currentPos.y + entry.impulseOffset.y,
-        entry.currentPos.z + entry.impulseOffset.z,
+        entry.currentPos.x + entry.impulseOffset.x + entry.clashSpacingOffset.x,
+        entry.currentPos.y + entry.impulseOffset.y + hopY,
+        entry.currentPos.z + entry.impulseOffset.z + entry.clashSpacingOffset.z,
       );
       entry.rig.root.rotation.y = entry.currentHeading;
 
@@ -1862,7 +2326,12 @@ export class WorldRenderer {
       }
 
       if (entry.rig.root.visible) {
-        entry.rig.update(safeDt);
+        // Keep ALL combatants / active clips at full LOD 0; distant idle units can halve update cost!
+        const activeCombat = entry.inCombat || entry.beatLockTimer > 0 || Boolean(entry.rig.animController.activeClip);
+        const effLod = activeCombat ? 0 : baseLod;
+        if (effLod < 2 || ((this._frameCounter + (entry.rig._seedOffset || 0)) & 1) === 0) {
+          entry.rig.update(effLod === 2 ? safeDt * 2 : safeDt, null, effLod);
+        }
         if (entry.selectionRing.group.visible) {
           entry.selectionRing.ticks.rotation.y = this._elapsed * 1.1;
           const pulse = 0.74 + Math.sin(this._elapsed * 4.2) * 0.20;
@@ -1879,10 +2348,13 @@ export class WorldRenderer {
       dropEntry.model.update(safeDt);
     }
 
-    // 7. Animate radial cursor if visible
-    if (this._radialCursor.group.visible) {
-      this._radialCursor.bracketGroup.rotation.y = this._elapsed * 0.9;
-      this._radialCursor.fillMat.opacity = 0.12 + Math.sin(this._elapsed * 4.0) * 0.04;
+    // 7. Step silky TacticalFXEngine (selection aura, magnetic tethers, shockwaves, beacons, cutaway lift & micro camera shake)
+    if (this.tacticalFX) {
+      const shake = this.tacticalFX.update(safeDt, this.agents, this.camFocus);
+      if (shake && (shake.x !== 0 || shake.y !== 0 || shake.z !== 0)) {
+        this.camera.position.add(shake);
+        this.camera.updateMatrixWorld(true);
+      }
     }
 
     // 8. Render 3D scene
@@ -1905,16 +2377,20 @@ export class WorldRenderer {
       getAgentWorldPos: (id) => {
         const entry = this.agents.get(id);
         if (!entry) return null;
-        return makeWorldCoordResult(entry.currentPos.x, entry.currentPos.y, entry.currentPos.z);
+        return makeWorldCoordResult(
+          entry.currentPos.x + entry.impulseOffset.x + entry.clashSpacingOffset.x,
+          entry.currentPos.y + entry.impulseOffset.y,
+          entry.currentPos.z + entry.impulseOffset.z + entry.clashSpacingOffset.z,
+        );
       },
       getAgentHeadWorldPos: (id) => {
         const entry = this.agents.get(id);
         if (!entry) return null;
         const headTopOffset = CHARACTER_DIMENSIONS.HEAD_CENTER_Y + CHARACTER_DIMENSIONS.HEAD_RADIUS + 0.16;
         return makeWorldCoordResult(
-          entry.currentPos.x,
-          entry.currentPos.y + headTopOffset,
-          entry.currentPos.z,
+          entry.currentPos.x + entry.impulseOffset.x + entry.clashSpacingOffset.x,
+          entry.currentPos.y + entry.impulseOffset.y + headTopOffset,
+          entry.currentPos.z + entry.impulseOffset.z + entry.clashSpacingOffset.z,
         );
       },
     };
@@ -1951,6 +2427,9 @@ export class WorldRenderer {
       this._envRenderTarget = null;
     }
 
+    if (this.tacticalFX) {
+      this.tacticalFX.dispose();
+    }
     disposeObjectTree(this.city.root);
     disposeObjectTree(this.dayNight.group);
     disposeObjectTree(this._radialCursor.group);

@@ -297,10 +297,11 @@ export class NetClient {
     });
   }
 
-  redeploy(agentId) {
+  redeploy(agentId, target = null) {
     return this.send({
       type: 'redeploy',
       agentId,
+      target,
     });
   }
 

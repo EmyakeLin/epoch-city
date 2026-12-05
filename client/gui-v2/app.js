@@ -91,6 +91,7 @@
     let ruleSeq = 4;
     let rafId = 0;
     let stageDragPointerId = null;
+    let lastNotifiedHoverAgentId = null;
     const prevAgentsVisual = new Map();
 
     function showToast(text, kind) {
@@ -113,7 +114,7 @@
     }
 
     function resizeCanvas() {
-      const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+      const dpr = Math.max(1, Math.min(1.5, window.devicePixelRatio || 1));
       viewW = Math.max(960, window.innerWidth);
       viewH = Math.max(600, window.innerHeight);
       canvas.width = Math.round(viewW * dpr);
@@ -130,7 +131,7 @@
         state.selectedOutOfCombatIds = [];
         return;
       }
-      const ratio = (state.radialRadiusMeters - 8) / 22;
+      const ratio = (state.radialRadiusMeters - 1.4) / 20.6;
       const count = Math.max(1, Math.min(candidates.length, Math.round(1 + ratio * (candidates.length - 1))));
       state.selectedOutOfCombatIds = candidates.slice(0, count).map((a) => a.id);
     }
@@ -181,6 +182,7 @@
     function activateOperation(opId) {
       state.activeOverlay = null;
       state.selectedFactionId = null;
+      state.deployingAgentId = null;
       if (state.activeOperation === opId) {
         state.activeOperation = null;
         state.moveStep = 0;
@@ -191,10 +193,10 @@
       const onFieldAgents = state.agents.filter((a) => a.onField);
       const outAgents = onFieldAgents.filter((a) => a.status !== 'combat');
       if (outAgents.length === 0) {
-        showToast(onFieldAgents.length === 0 ? '干员均在再部署中' : '在场干员均在交战中', 'warn');
+        showToast(onFieldAgents.length === 0 ? '代理人均在待命或休整中' : '在场代理人均在交战中', 'warn');
         return;
       }
-      // UNIFIED FLOW for ALL 4 cards (行动 / 战备 / 守御 / 撤退): Click card -> Radial Select -> Confirm!
+      // UNIFIED FLOW for ALL 4 cards (行动 / 战备 / 守御 / 撤退): Click card -> Silky Select -> Confirm!
       state.activeOperation = opId;
       state.moveStep = 1;
       if (state.liveMode) {
@@ -243,7 +245,7 @@
           staggered: false, redeployRemain: 0, redeployTotal: 0, medicalUsed: false,
         });
         pf.activeAgents = state.agents.filter((a) => a.onField).length;
-        showToast(`新干员 ${tpl.name} 已入列 (${state.agents.length}/20)`, 'safe');
+        showToast(`新代理人 ${tpl.name} 已入列 (${state.agents.length}/20)`, 'safe');
       } else if (item.effect === 'ammo') {
         for (let i = 0; i < state.agents.length; i += 1) {
           if (state.agents[i].usesAmmo) state.agents[i].ammo = state.agents[i].maxAmmo;
@@ -256,7 +258,7 @@
             state.agents[i].medicalUsed = true;
           }
         }
-        showToast('场下干员再部署冷却缩减 60%', 'safe');
+        showToast('场下代理人整备冷却缩减 60%', 'safe');
       } else if (item.effect === 'healSquad') {
         for (let i = 0; i < state.agents.length; i += 1) {
           const a = state.agents[i];
@@ -283,10 +285,25 @@
         if (state.selectedFactionId) { state.selectedFactionId = null; return true; }
         if (state.activeOperation && !state.activeOverlay && !state.liveMode) {
           const opId = state.activeOperation;
+          if (opId === 'deploy' && state.deployingAgentId) {
+            const dep = state.agents.find((a) => a.id === state.deployingAgentId);
+            if (dep) {
+              dep.onField = true;
+              dep.status = 'idle';
+              dep.redeployRemain = 0;
+              dep.redeployReady = false;
+              dep.medicalUsed = false;
+              showToast(`${dep.name} 已部署入场`, 'safe');
+            }
+            state.activeOperation = null;
+            state.deployingAgentId = null;
+            state.moveStep = 0;
+            return true;
+          }
           const ids = state.selectedOutOfCombatIds.slice();
           if (state.moveStep === 1) {
             if (ids.length === 0) {
-              showToast('圈内无待命干员', 'warn');
+              showToast('圈内暂无待命代理人', 'warn');
               return true;
             }
             if (opId === 'prepare') {
@@ -306,6 +323,7 @@
                   a.status = 'redeploy';
                   a.redeployTotal = 8.0;
                   a.redeployRemain = 8.0;
+                  a.redeployReady = false;
                   a.medicalUsed = false;
                 }
               }
@@ -315,8 +333,12 @@
               return true;
             }
             if (opId === 'guard') {
-              state.guardAnchorScreen = { x: state.pointerX, y: state.pointerY };
-              state.moveStep = 2;
+              for (let i = 0; i < state.agents.length; i += 1) {
+                if (ids.indexOf(state.agents[i].id) >= 0) state.agents[i].status = 'guard';
+              }
+              if (typeof opts.onOperation === 'function') opts.onOperation('guard', ids, {});
+              state.activeOperation = null; state.moveStep = 0;
+              showToast(`守御 · ${ids.length}人就地固守`, 'safe');
               return true;
             }
             if (opId === 'move') {
@@ -327,16 +349,16 @@
             if (opId === 'move') {
               if (typeof opts.onOperation === 'function') opts.onOperation('move', ids, { x: state.pointerX, y: state.pointerY });
               state.activeOperation = null; state.moveStep = 0;
-              showToast(`已派遣 ${ids.length} 名干员前往指定坐标`, 'safe');
+              showToast(`已派遣 ${ids.length} 名代理人前往指定坐标`, 'safe');
               return true;
             }
             if (opId === 'guard') {
               for (let i = 0; i < state.agents.length; i += 1) {
                 if (ids.indexOf(state.agents[i].id) >= 0) state.agents[i].status = 'guard';
               }
-              if (typeof opts.onOperation === 'function') opts.onOperation('guard', ids, { facingDeg: Math.round(state.guardPreviewFacingDeg) });
-              state.activeOperation = null; state.moveStep = 0; state.guardAnchorScreen = null;
-              showToast(`守御阵地建成：${ids.length} 名干员警戒 ${Math.round(state.guardPreviewFacingDeg)}°`, 'safe');
+              if (typeof opts.onOperation === 'function') opts.onOperation('guard', ids, { x: state.pointerX, y: state.pointerY });
+              state.activeOperation = null; state.moveStep = 0;
+              showToast(`守御 · ${ids.length}人进驻防御点`, 'safe');
               return true;
             }
           }
@@ -437,22 +459,36 @@
           if (!ag) break;
           state.selectedAgentId = ag.id;
           if (!ag.onField) {
-            if (state.liveMode) {
-              if (ag.redeployRemain <= 0.05 && typeof opts.onRedeploy === 'function') {
+            const isReadyToDeploy = Boolean(ag.redeployReady || (ag.redeployRemain || 0) <= 0.05);
+            if (isReadyToDeploy) {
+              // Enter manual 3D map deployment placement mode!
+              state.activeOverlay = null;
+              state.activeOperation = 'deploy';
+              state.deployingAgentId = ag.id;
+              state.moveStep = 1;
+              if (typeof opts.onStartDeployMode === 'function') {
+                opts.onStartDeployMode(ag.id);
+              } else if (state.liveMode && typeof opts.onRedeploy === 'function') {
                 opts.onRedeploy(ag.id);
-              } else if (typeof opts.onTreat === 'function') {
-                opts.onTreat(ag.id);
+              } else {
+                showToast(`点击地图部署 ${ag.name}`, 'safe');
               }
+            } else if (state.liveMode) {
+              if (typeof opts.onTreat === 'function') opts.onTreat(ag.id);
             } else if (!ag.medicalUsed) {
               ag.redeployRemain = Math.max(0.6, ag.redeployRemain * 0.4);
               ag.medicalUsed = true;
               if (typeof opts.onTreat === 'function') opts.onTreat(ag.id);
-              showToast(`医疗加速：${ag.name} 冷却缩减 60%`, 'safe');
+              showToast(`医疗加速：${ag.name} 整备缩减 60%`, 'safe');
             }
-          } else if (state.activeOperation && state.moveStep === 1 && ag.onField && ag.status !== 'combat') {
-            const idx = state.selectedOutOfCombatIds.indexOf(ag.id);
-            if (idx >= 0 && state.selectedOutOfCombatIds.length > 1) state.selectedOutOfCombatIds.splice(idx, 1);
-            else if (idx < 0) state.selectedOutOfCombatIds.push(ag.id);
+          } else if (state.activeOperation && state.activeOperation !== 'deploy' && state.moveStep === 1 && ag.onField && ag.status !== 'combat') {
+            if (state.liveMode && typeof opts.onToggleRosterOpAgent === 'function') {
+              opts.onToggleRosterOpAgent(ag.id);
+            } else {
+              const idx = state.selectedOutOfCombatIds.indexOf(ag.id);
+              if (idx >= 0) state.selectedOutOfCombatIds.splice(idx, 1);
+              else state.selectedOutOfCombatIds.push(ag.id);
+            }
           } else {
             if (ag.zoneId) {
               const zi = state.zones.findIndex((z) => z.id === ag.zoneId);
@@ -478,10 +514,17 @@
         case 'operation':
           activateOperation(hit.opId);
           break;
+        case 'opConfirm':
+          if (state.liveMode && typeof opts.onConfirmOpSelection === 'function') {
+            opts.onConfirmOpSelection();
+          } else {
+            handleHitClick(null);
+          }
+          break;
         case 'opCancel':
           state.activeOperation = null;
+          state.deployingAgentId = null;
           state.moveStep = 0;
-          state.guardAnchorScreen = null;
           if (typeof opts.onCancelOpMode === 'function') opts.onCancelOpMode();
           else if (typeof opts.onCancelMoveMode === 'function') opts.onCancelMoveMode();
           break;
@@ -489,7 +532,7 @@
           if (typeof opts.onOperation === 'function') opts.onOperation('move', state.selectedOutOfCombatIds, hit.target);
           state.activeOperation = null;
           state.moveStep = 0;
-          showToast(`行动下达：${state.selectedOutOfCombatIds.length} 名干员 → ${hit.target.label}`, 'safe');
+          showToast(`行动下达：${state.selectedOutOfCombatIds.length} 名代理人 → ${hit.target.label}`, 'safe');
           break;
         case 'zonePrev':
           if (state.zones.length > 0) {
@@ -585,6 +628,11 @@
         }
       }
       state.hoveredCombatAgentId = hovCombatId;
+      const hovAgentId = hovCombatId || (hit && hit.kind === 'roster' ? hit.agentId : null);
+      if (hovAgentId !== lastNotifiedHoverAgentId) {
+        lastNotifiedHoverAgentId = hovAgentId;
+        if (typeof opts.onHoverAgent === 'function') opts.onHoverAgent(hovAgentId);
+      }
       return hit;
     }
 
@@ -675,18 +723,14 @@
       canvas.addEventListener('mousemove', (evt) => {
         const pt = getCanvasCoords(evt);
         const hit = updateHoverState(pt);
-        if (state.activeOperation === 'guard' && state.moveStep === 2 && state.guardAnchorScreen) {
-          const ang = Math.atan2(pt.y - state.guardAnchorScreen.y, pt.x - state.guardAnchorScreen.x);
-          state.guardPreviewFacingDeg = ((ang * 180 / Math.PI) % 360 + 360) % 360;
-        }
         canvas.style.cursor = hit ? 'pointer' : (state.activeOperation ? 'crosshair' : 'default');
       });
 
       canvas.addEventListener('mousedown', (evt) => {
         if (evt.button === 2) {
           state.activeOperation = null;
+          state.deployingAgentId = null;
           state.moveStep = 0;
-          state.guardAnchorScreen = null;
           state.selectedFactionId = null;
           return;
         }
@@ -707,10 +751,10 @@
           selectZoneIndex((state.activeZoneIndex + step + state.zones.length) % state.zones.length, false);
           return;
         }
-        if (state.activeOperation && state.moveStep === 1 && !state.activeOverlay) {
+        if (state.activeOperation && state.activeOperation !== 'deploy' && state.moveStep === 1 && !state.activeOverlay) {
           evt.preventDefault();
-          const delta = evt.deltaY < 0 ? 2 : -2;
-          state.radialRadiusMeters = Math.max(8, Math.min(30, state.radialRadiusMeters + delta));
+          const scale = evt.deltaY < 0 ? 1.15 : 0.87;
+          state.radialRadiusMeters = Math.max(1.4, Math.min(22, Math.round(state.radialRadiusMeters * scale * 10) / 10));
           syncSelectedByRadius();
         }
       }, { passive: false });
@@ -728,11 +772,20 @@
       if (key === 'escape') {
         state.activeOverlay = null;
         state.activeOperation = null;
+        state.deployingAgentId = null;
         state.moveStep = 0;
-        state.guardAnchorScreen = null;
         state.commandPopoverOpen = false;
         if (typeof opts.onCancelOpMode === 'function') opts.onCancelOpMode();
         else if (typeof opts.onCancelMoveMode === 'function') opts.onCancelMoveMode();
+        return;
+      }
+      if ((key === ' ' || key === 'enter') && state.activeOperation && state.activeOperation !== 'deploy' && state.moveStep === 1 && !state.activeOverlay) {
+        evt.preventDefault();
+        if (state.liveMode && typeof opts.onConfirmOpSelection === 'function') {
+          opts.onConfirmOpSelection();
+        } else {
+          handleHitClick(null);
+        }
         return;
       }
       if (key === 'q' || key === 'e') {
@@ -753,11 +806,28 @@
       const lerpSnap = state.reducedMotion ? 1 : Math.min(1, dt * MOTION.snap);
       const lerpSmooth = state.reducedMotion ? 1 : Math.min(1, dt * MOTION.smooth);
       const lerpBar = state.reducedMotion ? 1 : Math.min(1, dt * MOTION.bar);
+      state.animClock = (state.animClock || 0) + dt;
 
       const targetRosterSlide = state.rosterOpen ? 1 : 0;
       state.rosterSlideVisual += (targetRosterSlide - state.rosterSlideVisual) * lerpSmooth;
-      const targetRadPx = 44 + ((state.radialRadiusMeters - 8) / 22) * 108;
+      const targetRadPx = 30 + ((Math.max(1.4, state.radialRadiusMeters) - 1.4) / 20.6) * 118;
       state.radialRadiusVisualPx += (targetRadPx - state.radialRadiusVisualPx) * lerpSnap;
+
+      // Tactile HUD spring transitions (operation cards, banners, popovers, modals)
+      const opIds = ['move', 'prepare', 'guard', 'retreat'];
+      if (!Array.isArray(state.opCardLift) || state.opCardLift.length !== 4) state.opCardLift = [0, 0, 0, 0];
+      for (let i = 0; i < 4; i += 1) {
+        const isAct = state.activeOperation === opIds[i];
+        const isHov = state.hoveredHitId === `op:${opIds[i]}`;
+        const targetLift = isAct ? 9 : (isHov ? 5 : 0);
+        state.opCardLift[i] += (targetLift - state.opCardLift[i]) * lerpSnap;
+      }
+      const targetOvT = state.activeOverlay ? 1 : 0;
+      state.overlayAnimT = (state.overlayAnimT || 0) + (targetOvT - (state.overlayAnimT || 0)) * lerpSnap;
+      const targetPopT = state.commandPopoverOpen ? 1 : 0;
+      state.popoverAnimT = (state.popoverAnimT || 0) + (targetPopT - (state.popoverAnimT || 0)) * lerpSnap;
+      const targetBanT = state.activeOperation ? 1 : 0;
+      state.opBannerAnimT = (state.opBannerAnimT || 0) + (targetBanT - (state.opBannerAnimT || 0)) * lerpSnap;
 
       for (let i = 0; i < state.agents.length; i += 1) {
         const a = state.agents[i];
@@ -770,10 +840,9 @@
         if (!state.liveMode && !a.onField && a.redeployRemain > 0) {
           a.redeployRemain = Math.max(0, a.redeployRemain - dt);
           if (a.redeployRemain <= 0) {
-            a.onField = true;
-            a.status = 'idle';
-            a.medicalUsed = false;
-            showToast(`${a.name} 已完成再部署`, 'safe');
+            a.redeployReady = true;
+            a.status = 'deploy_ready';
+            showToast(`${a.name} 整备完成，点击名册部署入场`, 'safe');
           }
         }
       }
@@ -877,8 +946,10 @@
       state.agents = myAgents.map((sa) => {
         const prev = prevAgentsVisual.get(sa.id);
         const onField = Boolean(sa.alive && !sa.retreated);
+        const redeployRemain = (sa.redeployRemainingMs || 0) / 1000;
+        const redeployReady = !onField && Boolean(sa.redeployReady || redeployRemain <= 0.05);
         let status = 'idle';
-        if (!onField) status = 'redeploy';
+        if (!onField) status = redeployReady ? 'deploy_ready' : 'redeploy';
         else if (sa.inCombat) status = 'combat';
         else if (sa.guarding) status = 'guard';
         else if (sa.prepared) status = 'prepared';
@@ -936,7 +1007,8 @@
           statuses: statuses.slice(0, 12),
           deck,
           staggered: Boolean(sa.staggered),
-          redeployRemain: (sa.redeployRemainingMs || 0) / 1000,
+          redeployReady,
+          redeployRemain,
           redeployTotal: (sa.redeployTotalMs || 18000) / 1000,
           medicalUsed: false,
         };
@@ -1005,22 +1077,31 @@
       showToast,
       setSelectedAgent: (id) => { state.selectedAgentId = id; },
       setViewpointIndex: (idx) => { state.viewpointIndex = idx; },
-      setOpFlowState: (opId, step, radiusMeters, selectedIds, guardInfo) => {
+      setOpFlowState: (opId, step, radiusMeters, selectedIds) => {
         state.activeOperation = opId || null;
+        if (opId !== 'deploy') state.deployingAgentId = null;
         state.moveStep = opId ? (step || 0) : 0;
-        if (typeof radiusMeters === 'number') state.radialRadiusMeters = Math.round(radiusMeters);
+        if (typeof radiusMeters === 'number') state.radialRadiusMeters = Math.round(radiusMeters * 10) / 10;
         if (Array.isArray(selectedIds)) state.selectedOutOfCombatIds = selectedIds.slice();
-        if (guardInfo) {
-          if (guardInfo.anchorScreen !== undefined) state.guardAnchorScreen = guardInfo.anchorScreen;
-          if (typeof guardInfo.facingDeg === 'number') state.guardPreviewFacingDeg = guardInfo.facingDeg;
-        } else if (!opId || opId !== 'guard') {
-          state.guardAnchorScreen = null;
+      },
+      setDeployMode: (agentId) => {
+        if (agentId) {
+          state.activeOverlay = null;
+          state.activeOperation = 'deploy';
+          state.deployingAgentId = agentId;
+          state.moveStep = 1;
+        } else {
+          if (state.activeOperation === 'deploy') {
+            state.activeOperation = null;
+            state.moveStep = 0;
+          }
+          state.deployingAgentId = null;
         }
       },
       setMoveOverlayState: (active, step, radiusMeters, selectedIds) => {
         state.activeOperation = active ? 'move' : null;
         state.moveStep = active ? step : 0;
-        if (typeof radiusMeters === 'number') state.radialRadiusMeters = Math.round(radiusMeters);
+        if (typeof radiusMeters === 'number') state.radialRadiusMeters = Math.round(radiusMeters * 10) / 10;
         if (Array.isArray(selectedIds)) state.selectedOutOfCombatIds = selectedIds.slice();
       },
       flashSkill: (agentId, slotIndex) => {

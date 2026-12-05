@@ -417,9 +417,14 @@ export function createServer(options = {}) {
         case 'collect_drop':
           result = sim.collectDrop(client.factionId, msg.agentId, msg.dropId);
           break;
-        case 'redeploy':
-          result = sim.redeploy(client.factionId, msg.agentId);
+        case 'redeploy': {
+          const deployTarget = msg.target
+            ?? (Number.isFinite(Number(msg.x)) && Number.isFinite(Number(msg.z))
+              ? { x: Number(msg.x), z: Number(msg.z), buildingId: msg.buildingId ?? null, floorIndex: msg.floorIndex ?? 0 }
+              : null);
+          result = sim.redeploy(client.factionId, msg.agentId, deployTarget);
           break;
+        }
         case 'treat':
           result = sim.treat(client.factionId, msg.agentId);
           break;

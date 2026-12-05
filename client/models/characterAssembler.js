@@ -18,11 +18,25 @@ import {
   CHARACTER_DIMENSIONS,
   COMBAT_ANIM_STATES,
   VirtualArmSolver,
+  createKinematicsBuffer,
   createWeaponModel,
   createKatanaScabbard,
   createParrySparkRig,
+  createThrustConeVFX,
+  createGroundSlamVFX,
+  createStaggerBurstVFX,
+  createGuardShieldVFX,
+  createPulseRingVFX,
   getConeRadiusAtY,
 } from './weaponRig.js';
+import { CharacterAnimController } from './animController.js';
+import { createEmptyPose, sampleClip } from './animClips.js';
+
+const _clearanceHeadCenter = new THREE.Vector3(0, CHARACTER_DIMENSIONS.HEAD_CENTER_Y, 0);
+const _lowAmmoColor = new THREE.Color(0xff2a3c);
+const _hitFlashEmissive = new THREE.Color(0xfff4d6);
+const _zeroColor = new THREE.Color(0x000000);
+let _rigSeedCounter = 0;
 
 function makeBox(w, h, d, mat, x = 0, y = 0, z = 0, name = '') {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
@@ -540,8 +554,17 @@ export class CharacterRig {
     this.statePhase = 0;
     this._elapsed = 0;
     this._lastKinematics = null;
+    this._kinBuffer = createKinematicsBuffer();
+    this._samplePoseBuffer = createEmptyPose();
+    this._useLegacyPhaseMode = false;
+    this._explicitExpression = null;
+    this._baseGlowColor = new THREE.Color(this.trimColorHex);
 
+    this._seedOffset = _rigSeedCounter++;
     this.solver = new VirtualArmSolver();
+    this.animController = new CharacterAnimController(this.weaponType, {
+      seedOffset: this._seedOffset,
+    });
 
     // Root container positioned in world space at agent's (x, y, z) & yaw
     this.root = new THREE.Group();
@@ -549,13 +572,20 @@ export class CharacterRig {
     this.root.userData.archetypeId = archetype.id;
     this.root.userData.weaponType = this.weaponType;
 
-    // Animated body pivot (for lean, pitch, yaw twist, bob without tilting ground rings)
+    // Animated body pivot (for lean, pitch, yaw twist, bob, hop without tilting ground rings)
     this.bodyPivot = new THREE.Group();
     this.bodyPivot.name = 'character_body_pivot';
     this.root.add(this.bodyPivot);
 
-    // Track fadeable materials for smooth 'retreat' phase-out
+    // Volume-preserving squash & stretch sub-pivot wrapping ONLY cone + body accessories
+    // (headGroup & weaponMount remain direct children of bodyPivot with rigid scale=1!)
+    this.torsoDeformGroup = new THREE.Group();
+    this.torsoDeformGroup.name = 'character_torso_deform';
+    this.bodyPivot.add(this.torsoDeformGroup);
+
+    // Track fadeable materials & hit-flash materials
     this._fadeMaterials = [];
+    this._bodyHitMats = [];
 
     this._buildBody();
     this._buildHeadAndEyes();
@@ -584,13 +614,14 @@ export class CharacterRig {
         metalness: 0.14,
       }),
     );
+    this._bodyHitMats.push(coneMat);
     this.coneMesh = new THREE.Mesh(new THREE.ConeGeometry(D.CONE_BOTTOM_RADIUS, D.CONE_HEIGHT, 32), coneMat);
     this.coneMesh.position.set(0, D.CONE_BASE_Y + D.CONE_HEIGHT * 0.5, 0);
     this.coneMesh.castShadow = true;
     this.coneMesh.receiveShadow = true;
     this.coneMesh.name = 'body_cone';
     this.coneMesh.userData.part = 'cone_body';
-    this.bodyPivot.add(this.coneMesh);
+    this.torsoDeformGroup.add(this.coneMesh);
 
     // Stylized layered coat hem band + luminous accent edge at bottom of cone
     const coatBandMat = this._registerFadeMat(
@@ -600,8 +631,9 @@ export class CharacterRig {
         metalness: 0.18,
       }),
     );
+    this._bodyHitMats.push(coatBandMat);
     const hemBand = makeCyl(D.CONE_BOTTOM_RADIUS * 0.85, D.CONE_BOTTOM_RADIUS * 1.02, 0.19, 32, coatBandMat, 0, D.CONE_BASE_Y + 0.095, 0, 'coat_hem_band');
-    this.bodyPivot.add(hemBand);
+    this.torsoDeformGroup.add(hemBand);
 
     this.trimGlowMat = this._registerFadeMat(
       new THREE.MeshStandardMaterial({
@@ -615,7 +647,7 @@ export class CharacterRig {
     hemTrim.rotation.x = Math.PI * 0.5;
     hemTrim.position.set(0, D.CONE_BASE_Y + 0.02, 0);
     hemTrim.name = 'coat_hem_trim';
-    this.bodyPivot.add(hemTrim);
+    this.torsoDeformGroup.add(hemTrim);
 
     // Tailored waist belt + faction buckle accent
     const waistY = D.CONE_BASE_Y + D.CONE_HEIGHT * 0.44;
@@ -623,7 +655,7 @@ export class CharacterRig {
     const beltMat = this._registerFadeMat(
       new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.5, metalness: 0.45 }),
     );
-    this.bodyPivot.add(makeCyl(waistR * 0.96, waistR * 1.03, 0.075, 24, beltMat, 0, waistY, 0, 'waist_belt'));
+    this.torsoDeformGroup.add(makeCyl(waistR * 0.96, waistR * 1.03, 0.075, 24, beltMat, 0, waistY, 0, 'waist_belt'));
 
     this.factionAccentMat = this._registerFadeMat(
       new THREE.MeshStandardMaterial({
@@ -633,14 +665,14 @@ export class CharacterRig {
         roughness: 0.25,
       }),
     );
-    this.bodyPivot.add(makeBox(0.08, 0.06, 0.03, this.factionAccentMat, 0, waistY, waistR + 0.008, 'waist_faction_buckle'));
+    this.torsoDeformGroup.add(makeBox(0.08, 0.06, 0.03, this.factionAccentMat, 0, waistY, waistR + 0.008, 'waist_faction_buckle'));
 
     // Sleek neck collar ring framing the transition from Cone to Sphere Head
     const collarRing = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.022, 8, 20), this.factionAccentMat);
     collarRing.rotation.x = Math.PI * 0.5;
     collarRing.position.set(0, D.CONE_BASE_Y + D.CONE_HEIGHT - 0.04, 0);
     collarRing.name = 'neck_collar_trim';
-    this.bodyPivot.add(collarRing);
+    this.torsoDeformGroup.add(collarRing);
   }
 
   _buildHeadAndEyes() {
@@ -668,9 +700,11 @@ export class CharacterRig {
     this.eyeRig = createEyeRig(this.eyeStyle, this.trimColorHex);
     this.headGroup.add(this.eyeRig.group);
 
-    // Modular Headgear / Hat
+    // Modular Headgear / Hat (cache base rest tilt for Layer 3 inertia spring)
     const hatType = this.archetype.outfit?.hat || 'none';
     this.hatGroup = createHatAccessory(hatType, this.trimColorHex, this.factionColorHex);
+    this._hatBaseRotX = this.hatGroup.rotation.x;
+    this._hatBaseRotZ = this.hatGroup.rotation.z;
     this.headGroup.add(this.hatGroup);
 
     this.bodyPivot.add(this.headGroup);
@@ -679,7 +713,7 @@ export class CharacterRig {
   _buildAccessories() {
     const accType = this.archetype.outfit?.accessory || 'none';
     this.accessory = createBodyAccessory(accType, this.coneColorHex, this.trimColorHex, this.factionColorHex);
-    this.bodyPivot.add(this.accessory.group);
+    this.torsoDeformGroup.add(this.accessory.group);
   }
 
   _buildWeaponsAndVFX() {
@@ -700,17 +734,36 @@ export class CharacterRig {
       this.bodyPivot.add(this.offhandMount);
     }
 
-    // Glowing 3D Slash Ribbon(s) mounted cleanly around the combat arc plane
+    // Tilted dual-layer 3D Slash Ribbon(s) mounted cleanly via pivot around the combat arc plane
     if (this.weaponBundle.slashVFX) {
       this.slashVFX = this.weaponBundle.slashVFX;
-      this.slashVFX.mesh.position.set(0, 0.96, 0.16);
-      this.bodyPivot.add(this.slashVFX.mesh);
+      this.slashVFX.pivot.position.set(0, 0.96, 0.18);
+      this.bodyPivot.add(this.slashVFX.pivot);
     }
     if (this.weaponBundle.offhandSlashVFX) {
       this.offhandSlashVFX = this.weaponBundle.offhandSlashVFX;
-      this.offhandSlashVFX.mesh.position.set(0, 0.94, 0.16);
-      this.bodyPivot.add(this.offhandSlashVFX.mesh);
+      this.offhandSlashVFX.pivot.position.set(0, 0.92, 0.18);
+      this.bodyPivot.add(this.offhandSlashVFX.pivot);
     }
+
+    // Pooled 3D Combat VFX sub-rigs (ALL zero-alloc, pre-created hidden)
+    this.thrustVFX = createThrustConeVFX(this.trimColorHex);
+    this.bodyPivot.add(this.thrustVFX.group);
+
+    this.slamVFX = createGroundSlamVFX(this.trimColorHex);
+    this.root.add(this.slamVFX.group);
+
+    this.staggerBurstVFX = createStaggerBurstVFX();
+    this.bodyPivot.add(this.staggerBurstVFX.group);
+
+    this.guardShieldVFX = createGuardShieldVFX(this.factionColorHex);
+    this.root.add(this.guardShieldVFX.group);
+
+    this.recoverWaveVFX = createPulseRingVFX(0x38bdf8, 'vfx_recover_wave');
+    this.root.add(this.recoverWaveVFX.mesh);
+
+    this.deployRingVFX = createPulseRingVFX(this.factionColorHex, 'vfx_deploy_ring');
+    this.root.add(this.deployRingVFX.mesh);
 
     // Metallic Parry Spark Burst at weapon clash contact point
     this.parrySparkRig = createParrySparkRig(this.trimColorHex);
@@ -803,10 +856,12 @@ export class CharacterRig {
     this.factionAccentMat.emissive.setHex(colorHex);
     this.baseRingMat.color.setHex(colorHex);
     this.retreatRingMat.color.setHex(colorHex);
+    if (this.guardShieldVFX) this.guardShieldVFX.wallMat.color.setHex(colorHex);
+    if (this.deployRingVFX) this.deployRingVFX.mat.color.setHex(colorHex);
   }
 
   /**
-   * Set active combat/locomotion animation state.
+   * Set active combat/locomotion animation state (100% backwards-compatible with legacy 9 states!).
    */
   setState(animState, opts = {}) {
     const next = COMBAT_ANIM_STATES.includes(animState) ? animState : 'idle';
@@ -817,7 +872,24 @@ export class CharacterRig {
       this.statePhase = opts.phase;
     }
 
+    // Sync Layer 1 base stance & trigger corresponding clip when appropriate
+    if (next === 'idle' || next === 'move' || next === 'prepared' || next === 'guard') {
+      this._useLegacyPhaseMode = false;
+      this.animController.setBaseState(next);
+    } else if (next === 'retreat') {
+      this._useLegacyPhaseMode = false;
+      this.animController.playTactical(opts.planned ? 'retreat_planned' : 'retreat_ko', {
+        holdAtEnd: true,
+        blendInSec: 0.08,
+      });
+    } else {
+      // Legacy one-shot states ('clash_windup'|'clash_strike'|'clash_parry'|'hit_recoil')
+      // unless caller explicitly drives a skill clip via playSkillHit/playClash!
+      this._useLegacyPhaseMode = true;
+    }
+
     // Sync default expression cleanly with combat state (can be overridden by `opts.expression`)
+    this._explicitExpression = opts.expression || null;
     if (opts.expression) {
       this.setExpression(opts.expression);
     } else if (next === 'hit_recoil') {
@@ -829,6 +901,79 @@ export class CharacterRig {
     } else {
       this.setExpression('idle');
     }
+  }
+
+  // --- NEW 4-LAYER CHOREOGRAPHY PUBLIC API ---
+
+  setBaseStance(baseState, expression = null) {
+    this._useLegacyPhaseMode = false;
+    this._explicitExpression = expression;
+    this.animController.setBaseState(baseState);
+    if (baseState === 'staggered') this.state = 'hit_recoil';
+    else if (baseState === 'combat_ready') this.state = 'prepared';
+    else if (COMBAT_ANIM_STATES.includes(baseState)) this.state = baseState;
+    else this.state = 'idle';
+  }
+
+  setMotionTelemetry(speedXZ, vy, accelFwd, yawVel, inBuilding = false, balanceRatio = 1.0, ammoRatio = 1.0) {
+    this.animController.setMotionTelemetry(speedXZ, vy, accelFwd, yawVel, inBuilding, balanceRatio, ammoRatio);
+  }
+
+  playSkillHit(skillId, skillName = null, dieIndex = 0, diceTotal = null, opts = {}) {
+    this._useLegacyPhaseMode = false;
+    this.state = 'clash_strike';
+    this.statePhase = 0;
+    return this.animController.playSkillHit(skillId, skillName, dieIndex, diceTotal, opts);
+  }
+
+  playClash(outcome = 'tie', clashCount = 1, opts = {}) {
+    this._useLegacyPhaseMode = false;
+    this.state = outcome === 'win' ? 'clash_strike' : 'clash_parry';
+    this.statePhase = 0;
+    return this.animController.playClash(outcome, clashCount, opts);
+  }
+
+  playTactical(clipKey, opts = {}) {
+    this._useLegacyPhaseMode = false;
+    if (clipKey === 'retreat_planned' || clipKey === 'retreat_ko') {
+      this.state = 'retreat';
+      this.statePhase = 0;
+    } else if (clipKey === 'stagger_break') {
+      this.state = 'hit_recoil';
+      this.statePhase = 0;
+    }
+    return this.animController.playTactical(clipKey, opts);
+  }
+
+  scrubBeatNormT(normT) {
+    this.animController.scrubBeatNormT(normT);
+  }
+
+  clearBeatSync() {
+    this.animController.clearBeatSync();
+  }
+
+  clearActiveClip(blendOutSec = 0.12) {
+    this.animController.clearActiveClip(blendOutSec);
+  }
+
+  triggerHitstop(ms = 45, whipStrength = 1.0) {
+    this.animController.triggerHitstop(ms, whipStrength);
+  }
+
+  triggerDirectionalHitRecoil(localFwd = -1, localRight = 0, dmgType = 'slash', power = 1.0, hitstopMs = 45) {
+    this.animController.triggerDirectionalHitRecoil(localFwd, localRight, dmgType, power, hitstopMs);
+  }
+
+  /**
+   * Deterministic zero-spring clip evaluation for automated verification across all 5x25 skills!
+   */
+  sampleClipDeterministic(clip, normT) {
+    sampleClip(clip, normT, this._samplePoseBuffer);
+    const kin = this.solver.solveFromPose(this._samplePoseBuffer, this.weaponType, this._kinBuffer);
+    this._lastKinematics = kin;
+    this._applyKinematicsToRig(kin, 1.0, false);
+    return kin;
   }
 
   /**
@@ -844,15 +989,16 @@ export class CharacterRig {
   }
 
   /**
-   * Step virtual arm kinematics, weapon arcs, VFX, cloth physics, and tactical ground indicators.
+   * Step virtual arm kinematics, 4-layer procedural animation, weapon arcs, VFX, cloth/hat springs,
+   * and tactical ground indicators (ZERO per-frame heap allocations!).
    */
-  update(dt = 0.016, explicitPhase = null) {
+  update(dt = 0.016, explicitPhase = null, lodLevel = 0) {
     this._elapsed += dt;
-    if (typeof explicitPhase === 'number' && Number.isFinite(explicitPhase)) {
+    const isExplicit = typeof explicitPhase === 'number' && Number.isFinite(explicitPhase);
+
+    if (isExplicit) {
       this.statePhase = explicitPhase;
     } else {
-      // One-shot clash/recoil/retreat phases progress cleanly once and hold at peak/follow-through
-      // instead of snapping awkwardly back to frame 0!
       const isOneShot =
         this.state === 'clash_strike' ||
         this.state === 'clash_parry' ||
@@ -873,28 +1019,66 @@ export class CharacterRig {
       }
     }
 
-    // 1. Solve simulated invisible Left & Right arms + weapon transforms
-    const kin = this.solver.computeVirtualHands(this.state, this.statePhase, this.weaponType);
+    // 1. Solve simulated invisible Left & Right arms + weapon transforms (ZERO allocation!)
+    let kin;
+    if (isExplicit || (this._useLegacyPhaseMode && !this.animController.activeClip)) {
+      kin = this.solver.computeVirtualHands(this.state, this.statePhase, this.weaponType, this._kinBuffer);
+    } else {
+      const pose = this.animController.update(dt, null, lodLevel);
+      kin = this.solver.solveFromPose(pose, this.weaponType, this._kinBuffer);
+      const expr = this._explicitExpression || pose.expression;
+      if (expr && this.eyeRig.getExpression() !== expr) {
+        this.eyeRig.setExpression(expr);
+      }
+    }
     this._lastKinematics = kin;
 
-    // 2. Apply torso pitch/yaw/roll/bob & weapon transforms with smooth pose damping during live play
-    const useSmooth = explicitPhase === null && dt > 0 && this._hasPoseInit;
-    const blend = useSmooth ? 1 - Math.exp(-dt * 24) : 1;
+    // 2. Smooth pose blend damping during live play (snappy when explicitPhase is supplied)
+    const useSmooth = !isExplicit && dt > 0 && this._hasPoseInit;
+    const blend = useSmooth ? 1 - Math.exp(-dt * 26) : 1;
     this._hasPoseInit = true;
 
-    this.bodyPivot.position.y += (kin.bodyTilt.bobY - this.bodyPivot.position.y) * blend;
-    this.bodyPivot.rotation.x += (kin.bodyTilt.pitch - this.bodyPivot.rotation.x) * blend;
-    this.bodyPivot.rotation.y += (kin.bodyTilt.yaw - this.bodyPivot.rotation.y) * blend;
-    this.bodyPivot.rotation.z += (kin.bodyTilt.roll - this.bodyPivot.rotation.z) * blend;
+    this._applyKinematicsToRig(kin, blend, !isExplicit, lodLevel);
+    return kin;
+  }
 
-    // Subtle expressive head counter-stabilization so eyes stay engaged with opponent!
-    this.headGroup.rotation.set(
-      -this.bodyPivot.rotation.x * 0.45,
-      -this.bodyPivot.rotation.y * 0.55,
-      -this.bodyPivot.rotation.z * 0.5,
-    );
+  _applyKinematicsToRig(kin, blend, useSprings = true, lodLevel = 0) {
+    const D = CHARACTER_DIMENSIONS;
+    const bt = kin.bodyTilt;
+    const ht = kin.headTilt;
+    const fx = kin.fxState;
 
-    // 3. Apply virtual wrist transforms to primary (and optional offhand) weapon mounts
+    // 1. Body pivot transform (bobY + hopY + Hitstop micro-jitter + pitch/yaw/roll)
+    const targetY = bt.bobY + (bt.hopY || 0);
+    const jx = useSprings ? this.animController.jitterX : 0;
+    const jz = useSprings ? this.animController.jitterZ : 0;
+    this.bodyPivot.position.x = jx;
+    this.bodyPivot.position.z = jz;
+    this.bodyPivot.position.y += (targetY - this.bodyPivot.position.y) * blend;
+    this.bodyPivot.rotation.x += (bt.pitch - this.bodyPivot.rotation.x) * blend;
+    this.bodyPivot.rotation.y += (bt.yaw - this.bodyPivot.rotation.y) * blend;
+    this.bodyPivot.rotation.z += (bt.roll - this.bodyPivot.rotation.z) * blend;
+
+    // 2. Volume-preserving Squash & Stretch applied STRICTLY to torsoDeformGroup!
+    const targetSY = THREE.MathUtils.clamp(bt.stretchY || 1.0, 0.80, 1.18);
+    const curSY = this.torsoDeformGroup.scale.y + (targetSY - this.torsoDeformGroup.scale.y) * blend;
+    const curSXZ = 1 / Math.sqrt(curSY);
+    this.torsoDeformGroup.scale.set(curSXZ, curSY, curSXZ);
+
+    // 3. Expressive head stabilization & vertical neck tracking (sphere head stays 100% round!)
+    this.headGroup.position.y = D.HEAD_CENTER_Y + (curSY - 1.0) * 0.42;
+    const targetHeadPitch = ht.pitch !== 0 ? ht.pitch : -this.bodyPivot.rotation.x * 0.45;
+    const targetHeadYaw = ht.yaw !== 0 ? ht.yaw : -this.bodyPivot.rotation.y * 0.55;
+    const targetHeadRoll = ht.roll !== 0 ? ht.roll : -this.bodyPivot.rotation.z * 0.5;
+    this.headGroup.rotation.set(targetHeadPitch, targetHeadYaw, targetHeadRoll);
+
+    // Subtle headgear secondary spring inertia (tophat / beret / cap)
+    if (this.hatGroup && useSprings) {
+      this.hatGroup.rotation.x = this._hatBaseRotX + this.animController.getHatSpringPitch();
+      this.hatGroup.rotation.z = this._hatBaseRotZ + this.animController.getHatSpringRoll();
+    }
+
+    // 4. Virtual wrist transforms -> primary & offhand weapon mounts
     if (blend >= 0.999) {
       this.weaponMount.position.copy(kin.weaponPos);
       this.weaponMount.quaternion.copy(kin.weaponQuat);
@@ -911,51 +1095,162 @@ export class CharacterRig {
       }
     }
 
-    // 4. Drive melee Slash Ribbon VFX
-    const fx = kin.fxState;
+    // 5. Tilted dual-layer Slash Ribbon VFX
     if (this.slashVFX) {
       const active = fx.slashIntensity > 0.02;
-      this.slashVFX.mesh.visible = active;
-      this.slashVFX.mat.opacity = fx.slashIntensity * 0.85;
-      this.slashVFX.mesh.rotation.z = fx.slashSweep * 0.7;
+      this.slashVFX.pivot.visible = active;
+      if (active) {
+        const sc = fx.slashScale || 1.0;
+        this.slashVFX.pivot.scale.setScalar(sc);
+        this.slashVFX.pivot.rotation.set(fx.slashPitch || 0, 0, fx.slashRoll || 0);
+        this.slashVFX.mat.opacity = Math.min(0.95, fx.slashIntensity * 0.85);
+        this.slashVFX.coreMat.opacity = Math.min(1.0, fx.slashIntensity * 0.95);
+        this.slashVFX.mesh.rotation.z = fx.slashSweep * 0.72;
+        this.slashVFX.coreMesh.rotation.z = fx.slashSweep * 0.72;
+      }
     }
     if (this.offhandSlashVFX) {
-      const active = fx.slashIntensity > 0.02;
-      this.offhandSlashVFX.mesh.visible = active;
-      this.offhandSlashVFX.mat.opacity = fx.slashIntensity * 0.8;
-      this.offhandSlashVFX.mesh.rotation.z = -fx.slashSweep * 0.7;
+      const offInt = fx.offhandSlashIntensity > 0.02 ? fx.offhandSlashIntensity : 0;
+      const active = offInt > 0.02;
+      this.offhandSlashVFX.pivot.visible = active;
+      if (active) {
+        const sc = fx.slashScale || 1.0;
+        this.offhandSlashVFX.pivot.scale.setScalar(sc);
+        this.offhandSlashVFX.pivot.rotation.set(-(fx.slashPitch || 0), 0, -(fx.slashRoll || 0.35));
+        this.offhandSlashVFX.mat.opacity = Math.min(0.92, offInt * 0.82);
+        this.offhandSlashVFX.coreMat.opacity = Math.min(0.96, offInt * 0.90);
+        this.offhandSlashVFX.mesh.rotation.z = fx.offhandSlashSweep * 0.72;
+        this.offhandSlashVFX.coreMesh.rotation.z = fx.offhandSlashSweep * 0.72;
+      }
     }
 
-    // 5. Drive firearm Muzzle Flash & Electromagnetic Tracer Beam
+    // 6. Pierce Thrust Cone VFX
+    if (this.thrustVFX) {
+      const active = fx.thrustIntensity > 0.02;
+      this.thrustVFX.group.visible = active;
+      if (active) {
+        const ts = fx.thrustScale || 1.0;
+        this.thrustVFX.group.scale.set(ts, ts, ts * (0.85 + fx.thrustIntensity * 0.4));
+        this.thrustVFX.outerMat.opacity = Math.min(0.92, fx.thrustIntensity * 0.82);
+        this.thrustVFX.coreMat.opacity = Math.min(1.0, fx.thrustIntensity * 0.96);
+        this.thrustVFX.ring1.rotation.z = this._elapsed * 14;
+        this.thrustVFX.ring2.rotation.z = -this._elapsed * 18;
+      }
+    }
+
+    // 7. Heavy Ground-Slam Shockwave Ring + debris shards
+    if (this.slamVFX) {
+      const active = fx.slamIntensity > 0.02;
+      this.slamVFX.group.visible = active;
+      if (active) {
+        const rad = fx.slamRadius || 1.2;
+        this.slamVFX.group.scale.set(rad, 1, rad);
+        this.slamVFX.ringMat.opacity = Math.min(0.92, fx.slamIntensity * 0.85);
+        this.slamVFX.coreMat.opacity = Math.min(0.98, fx.slamIntensity * 0.92);
+        const hop = Math.sin((1 - Math.min(1, fx.slamIntensity)) * Math.PI) * 0.42;
+        for (let i = 0; i < this.slamVFX.shards.length; i++) {
+          const sh = this.slamVFX.shards[i];
+          const rShard = 0.55 + (1 - Math.min(1, fx.slamIntensity)) * 0.45;
+          sh.mesh.position.set(Math.cos(sh.angle) * rShard, 0.06 + hop * (0.7 + (i % 2) * 0.4), Math.sin(sh.angle) * rShard);
+          sh.mesh.rotation.x = this._elapsed * 7 + i;
+          sh.mesh.rotation.y = this._elapsed * 5;
+        }
+      }
+    }
+
+    // 8. Firearm Muzzle Flash, Electromagnetic Tracer Beam & Sniper Scope Glint
     const fvfx = this.weaponBundle.firearmVFX;
     if (fvfx) {
       const active = fx.muzzleIntensity > 0.02 || fx.tracerIntensity > 0.02;
       fvfx.group.visible = active;
-      fvfx.flashMat.opacity = fx.muzzleIntensity;
-      fvfx.tracerMat.opacity = fx.tracerIntensity * 0.92;
       if (active) {
-        const s = 0.75 + fx.muzzleIntensity * 0.65;
-        fvfx.group.scale.set(s, s, 1);
+        fvfx.flashMat.opacity = Math.min(1.0, fx.muzzleIntensity);
+        fvfx.tracerMat.opacity = Math.min(0.96, fx.tracerIntensity * 0.94);
+        const s = 0.78 + fx.muzzleIntensity * 0.72;
+        const thick = fx.tracerThickness || 1.0;
+        fvfx.group.scale.set(s * Math.sqrt(thick), s * Math.sqrt(thick), 1);
+      }
+    }
+    const sg = this.weaponBundle.scopeGlintVFX;
+    if (sg) {
+      const active = fx.scopeGlintIntensity > 0.02;
+      sg.group.visible = active;
+      if (active) {
+        sg.mat.opacity = Math.min(1.0, fx.scopeGlintIntensity);
+        sg.haloMat.opacity = Math.min(0.9, fx.scopeGlintIntensity * 0.85);
+        const gs = 0.55 + fx.scopeGlintIntensity * 0.95;
+        sg.group.scale.setScalar(gs);
+        sg.group.rotation.z = this._elapsed * 4.5;
       }
     }
 
-    // 6. Drive metallic Parry Spark Burst at contact point
+    // Low-ammo subtle warning pulse on firearm energy rails
+    if (this.weaponBundle.glowMat) {
+      if (fx.lowAmmoGlow > 0.01) {
+        this.weaponBundle.glowMat.emissive.copy(this._baseGlowColor).lerp(_lowAmmoColor, fx.lowAmmoGlow * 0.85);
+        this.weaponBundle.glowMat.emissiveIntensity = 0.8 + fx.lowAmmoGlow * 0.9;
+      } else {
+        this.weaponBundle.glowMat.emissive.copy(this._baseGlowColor);
+        this.weaponBundle.glowMat.emissiveIntensity = 1.1;
+      }
+    }
+
+    // Hit-flash warm emissive feedback on cone body
+    const hf = fx.hitFlash || 0;
+    for (let i = 0; i < this._bodyHitMats.length; i++) {
+      const m = this._bodyHitMats[i];
+      if (hf > 0.02) {
+        m.emissive.copy(_hitFlashEmissive);
+        m.emissiveIntensity = hf * 0.65;
+      } else if (m.emissiveIntensity > 0) {
+        m.emissive.copy(_zeroColor);
+        m.emissiveIntensity = 0;
+      }
+    }
+
+    // 9. Metallic Parry Spark Burst at contact point
     if (this.parrySparkRig) {
       const active = fx.parrySparkIntensity > 0.02;
       this.parrySparkRig.group.visible = active;
       if (active) {
         this.parrySparkRig.group.position.copy(fx.parryContactPos);
-        this.parrySparkRig.sparkMat.opacity = fx.parrySparkIntensity;
-        this.parrySparkRig.ringMat.opacity = fx.parrySparkIntensity * 0.85;
-        const s = 0.65 + (1 - fx.parrySparkIntensity) * 0.85;
+        this.parrySparkRig.sparkMat.opacity = Math.min(1.0, fx.parrySparkIntensity);
+        this.parrySparkRig.ringMat.opacity = Math.min(0.92, fx.parrySparkIntensity * 0.85);
+        const s = 0.65 + (1 - Math.min(1, fx.parrySparkIntensity)) * 0.95;
         this.parrySparkRig.group.scale.setScalar(s);
         this.parrySparkRig.group.rotation.z = this._elapsed * 9.0;
       }
     }
 
-    // 7. Drive Guard Block-Ring & Prepared Aura Ring
+    // 10. Stagger-Break 6-shard radial burst
+    if (this.staggerBurstVFX) {
+      const active = fx.staggerBurstIntensity > 0.02;
+      this.staggerBurstVFX.group.visible = active;
+      if (active) {
+        const prog = 1 - Math.min(1, fx.staggerBurstIntensity);
+        this.staggerBurstVFX.mat.opacity = Math.min(0.95, fx.staggerBurstIntensity);
+        const r = 0.35 + prog * 0.85;
+        for (let i = 0; i < this.staggerBurstVFX.shards.length; i++) {
+          const sh = this.staggerBurstVFX.shards[i];
+          sh.mesh.position.set(Math.cos(sh.angle) * r, (i % 2 === 0 ? 0.14 : -0.10) + prog * 0.18, Math.sin(sh.angle) * r);
+          sh.mesh.rotation.z = sh.angle + prog * 3.5;
+          sh.mesh.rotation.x = prog * 4.2;
+        }
+      }
+    }
+
+    // 11. Guard Block-Ring + Directional Shield Wall + Prepared Aura Ring + Recover/Deploy Waves
     this.guardRingGroup.visible = fx.guardRingIntensity > 0.02;
     this.guardRingMat.opacity = fx.guardRingIntensity * (0.68 + Math.sin(this._elapsed * 4.0) * 0.15);
+
+    if (this.guardShieldVFX) {
+      const active = fx.guardShieldIntensity > 0.02;
+      this.guardShieldVFX.group.visible = active;
+      if (active) {
+        this.guardShieldVFX.wallMat.opacity = Math.min(0.36, fx.guardShieldIntensity * 0.24);
+        this.guardShieldVFX.rimMat.opacity = Math.min(0.95, fx.guardShieldIntensity * (0.72 + Math.sin(this._elapsed * 5.0) * 0.16));
+      }
+    }
 
     this.preparedRing.visible = fx.preparedAuraIntensity > 0.02;
     this.preparedRingMat.opacity = fx.preparedAuraIntensity * (0.65 + Math.sin(this._elapsed * 5.0) * 0.2);
@@ -963,15 +1258,41 @@ export class CharacterRig {
       this.preparedRing.rotation.z = this._elapsed * 1.8;
     }
 
-    // 8. Drive Retreat tactical withdrawal holographic phase-out effect
-    const retreatAlpha = fx.retreatOpacity;
-    const isRetreating = this.state === 'retreat';
+    if (this.recoverWaveVFX) {
+      const active = fx.recoverWaveIntensity > 0.02;
+      this.recoverWaveVFX.mesh.visible = active;
+      if (active) {
+        const sc = 0.85 + (1 - fx.recoverWaveIntensity) * 1.35;
+        this.recoverWaveVFX.mesh.scale.set(sc, sc, 1);
+        this.recoverWaveVFX.mesh.position.y = 0.08 + (1 - fx.recoverWaveIntensity) * 0.55;
+        this.recoverWaveVFX.mat.opacity = fx.recoverWaveIntensity * 0.85;
+      }
+    }
+
+    if (this.deployRingVFX) {
+      const active = fx.deployRingIntensity > 0.02;
+      this.deployRingVFX.mesh.visible = active;
+      if (active) {
+        const sc = 0.65 + (1 - fx.deployRingIntensity) * 1.55;
+        this.deployRingVFX.mesh.scale.set(sc, sc, 1);
+        this.deployRingVFX.mat.opacity = fx.deployRingIntensity * 0.9;
+      }
+    }
+
+    // 12. Retreat tactical withdrawal (planned blue scan vs KO glitch fade)
+    const isRetreating = this.state === 'retreat' || fx.retreatMode > 0;
+    const isKoRetreat = fx.retreatMode === 2;
+    const retreatAlpha = isKoRetreat
+      ? fx.retreatOpacity * (0.75 + 0.25 * Math.sin(this._elapsed * 42))
+      : fx.retreatOpacity;
     this.retreatRing.visible = isRetreating;
     if (isRetreating) {
-      this.retreatRingMat.opacity = 0.85;
-      this.retreatRing.position.y = 0.15 + ((this.statePhase * 1.4) % 1.45);
+      this.retreatRingMat.color.setHex(isKoRetreat ? 0xff4455 : this.factionColorHex);
+      this.retreatRingMat.opacity = 0.88;
+      this.retreatRing.position.y = 0.15 + ((this.statePhase * 1.45) % 1.45);
     }
-    for (const entry of this._fadeMaterials) {
+    for (let i = 0; i < this._fadeMaterials.length; i++) {
+      const entry = this._fadeMaterials[i];
       if (isRetreating) {
         entry.mat.transparent = true;
         entry.mat.opacity = entry.baseOpacity * retreatAlpha;
@@ -981,16 +1302,26 @@ export class CharacterRig {
       }
     }
 
-    // 9. Gentle cloth/scarf/cape/ribbon wind & motion animation
-    const moveBoost = this.state === 'move' ? 2.2 : this.state === 'clash_strike' ? 2.6 : 1.0;
-    for (const ap of this.accessory.animatedParts) {
-      ap.pivot.rotation.x =
-        ap.baseRotX +
-        (this.state === 'move' ? 0.24 : 0) +
-        Math.sin(this._elapsed * ap.speed * moveBoost + ap.phase) * ap.amp;
+    // 13. Cloth / Scarf / Cape / Ribbon secondary 2-axis spring physics!
+    const clothParts = this.accessory.animatedParts;
+    if (clothParts.length > 0) {
+      const moveBoost = this.state === 'move' ? 2.2 : this.state === 'clash_strike' ? 2.6 : 1.0;
+      const springX = useSprings ? this.animController.getClothSpringX() : 0;
+      const springZ = useSprings ? this.animController.getClothSpringZ() : 0;
+      for (let i = 0; i < clothParts.length; i++) {
+        const ap = clothParts[i];
+        ap.pivot.rotation.x =
+          ap.baseRotX +
+          springX +
+          (this.state === 'move' ? 0.18 : 0) +
+          Math.sin(this._elapsed * ap.speed * moveBoost + ap.phase) * ap.amp;
+        if (lodLevel === 0) {
+          ap.pivot.rotation.z = springZ * (i % 2 === 0 ? 1.0 : 0.78);
+        } else {
+          ap.pivot.rotation.z = 0;
+        }
+      }
     }
-
-    return kin;
   }
 
   getLastKinematics() {
@@ -1005,8 +1336,7 @@ export class CharacterRig {
     const primaryRadialDist = Math.hypot(kin.weaponPos.x, kin.weaponPos.z);
     const offhandRadialDist = this.offhandMount ? Math.hypot(kin.offhandPos.x, kin.offhandPos.z) : null;
     const coneRadiusAtWeaponY = getConeRadiusAtY(kin.weaponPos.y);
-    const headCenter = new THREE.Vector3(0, CHARACTER_DIMENSIONS.HEAD_CENTER_Y, 0);
-    const distToHead = kin.weaponPos.distanceTo(headCenter);
+    const distToHead = kin.weaponPos.distanceTo(_clearanceHeadCenter);
 
     return {
       state: this.state,

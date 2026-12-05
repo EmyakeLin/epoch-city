@@ -1205,7 +1205,7 @@ export class ClashOverlay {
 
     this.width = options.width || canvas2dEl.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280) || 1280;
     this.height = options.height || canvas2dEl.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 720) || 720;
-    this.dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    this.dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 1.5) : 1;
 
     this.diceRenderer = new PolyDiceRenderer();
     this.sound = new SoundEngine(Boolean(options.muted));
@@ -1216,6 +1216,8 @@ export class ClashOverlay {
     this.slashes = [];
     this.popups = [];
     this._elapsed = 0;
+    this._beatSyncTriggers = [];
+    this._steppedThisFrame = false;
 
     this.resize(this.width, this.height);
 
@@ -1231,7 +1233,7 @@ export class ClashOverlay {
     const h = Math.max(1, Math.round(height));
     this.width = w;
     this.height = h;
-    this.dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    this.dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 1.5) : 1;
     this.canvas.width = Math.max(1, Math.round(w * this.dpr));
     this.canvas.height = Math.max(1, Math.round(h * this.dpr));
   }
@@ -1327,6 +1329,7 @@ export class ClashOverlay {
       opponentId: opponentId || null,
       name: agent?.name || String(agentId),
       skillName: skillName || '交锋',
+      skillId: null,
       affinity: AFFINITY_STYLES[firstDmgType] ? firstDmgType : 'slash',
       barDice,
       initialDiceCount: Math.max(1, barDice.length),
@@ -1459,6 +1462,7 @@ export class ClashOverlay {
         const fSrc = sourceId ? ex.fighters.get(sourceId) : null;
         if (fSrc) {
           if (skillName) fSrc.skillName = skillName;
+          if (sx.attackerSkill?.id) fSrc.skillId = sx.attackerSkill.id;
           if (Array.isArray(rawLeftDice) && fSrc.barDice.length === 0 && !ex.activeBeat && ex.animQueue.length === 0) {
             fSrc.barDice = rawLeftDice.map((d, i) => normalizeDieSpec(d, i));
             fSrc.initialDiceCount = Math.max(1, fSrc.barDice.length);
@@ -1467,6 +1471,7 @@ export class ClashOverlay {
         const fTgt = targetId ? ex.fighters.get(targetId) : null;
         if (fTgt) {
           if (replySkillName) fTgt.skillName = replySkillName;
+          if (sx.defenderSkill?.id) fTgt.skillId = sx.defenderSkill.id;
           if (Array.isArray(rawRightDice) && fTgt.barDice.length === 0 && !ex.activeBeat && ex.animQueue.length === 0) {
             fTgt.barDice = rawRightDice.map((d, i) => normalizeDieSpec(d, i));
             fTgt.initialDiceCount = Math.max(1, fTgt.barDice.length);
@@ -1512,13 +1517,17 @@ export class ClashOverlay {
       ex.closing = false;
       ex.idleTimer = 0;
       const fA = ex.fighters.get(actorId);
-      if (fA && skillName) fA.skillName = skillName;
+      if (fA) {
+        if (skillName) fA.skillName = skillName;
+        if (ev.skillId) fA.skillId = ev.skillId;
+      }
       if (targetId && replySkillName && !ex.unopposed) {
         if (!ex.fighters.has(targetId)) {
           ex.fighters.set(targetId, this._createFighterModule(targetId, actorId, replySkillName, rightDice));
         } else {
           ex.fighters.get(targetId).skillName = replySkillName;
         }
+        if (ev.replySkillId) ex.fighters.get(targetId).skillId = ev.replySkillId;
       }
       return;
     }
@@ -1562,6 +1571,8 @@ export class ClashOverlay {
         kind: 'clash',
         leftId: actorId,
         rightId: targetId,
+        leftSkillId: ev.leftSkillId ?? ex.fighters.get(actorId)?.skillId ?? null,
+        rightSkillId: ev.rightSkillId ?? ex.fighters.get(targetId)?.skillId ?? null,
         leftRolls,
         rightRolls,
         leftDice: leftDice || [],
@@ -1571,6 +1582,7 @@ export class ClashOverlay {
         leftLocked,
         rightLocked,
         winner,
+        tie: Boolean(ev.tie || !winner),
         clashCount: ev.clashCount || null,
       });
       return;
@@ -1594,6 +1606,7 @@ export class ClashOverlay {
         fm.initialDiceCount = Math.max(1, fm.barDice.length);
       }
       if (skillName) fm.skillName = skillName;
+      if (ev.skillId) fm.skillId = ev.skillId;
 
       let totalMult = Number(ev.totalMult) || 1;
       if (ev.zones && typeof ev.zones === 'object') {
@@ -1607,6 +1620,11 @@ export class ClashOverlay {
         kind: 'hit',
         attackerId: actorId,
         targetId,
+        skillId: ev.skillId ?? fm.skillId ?? null,
+        skillType: ev.skillType ?? null,
+        skillName: skillName || fm.skillName || null,
+        dieIndex: Number.isFinite(Number(ev.dieIndex)) ? Number(ev.dieIndex) : 0,
+        diceTotal: Number.isFinite(Number(ev.diceTotal)) ? Number(ev.diceTotal) : null,
         roll: Number(ev.roll ?? ev.die?.final ?? 1),
         die: ev.die || null,
         dmgType,
@@ -1756,6 +1774,17 @@ export class ClashOverlay {
           this.slashes.push(createClashVfxInstance(midPos, ex.clashCount, 0.88, Math.random));
           this.sound.playClashClang();
           for (const f of fighters) f.ringState.flashT = 1.0;
+          this._beatSyncTriggers.push({
+            type: 'CLASH_IMPACT',
+            exchangeId: ex.id,
+            leftId: beat.leftId,
+            rightId: beat.rightId,
+            winnerId: beat.winner || null,
+            tie: !beat.winner,
+            clashCount: ex.clashCount,
+            leftSkillId: beat.leftSkillId || null,
+            rightSkillId: beat.rightSkillId || null,
+          });
         }
         if (ex.beatT >= DUR) {
           ex.beatPhase = 'CLASH_SHATTER';
@@ -1767,6 +1796,16 @@ export class ClashOverlay {
             loser.barDice[0].shatterT = 0;
             this.sound.playDiceShatter();
           }
+          this._beatSyncTriggers.push({
+            type: 'CLASH_SHATTER',
+            exchangeId: ex.id,
+            leftId: beat.leftId,
+            rightId: beat.rightId,
+            winnerId: beat.winner || null,
+            loserId,
+            tie: !beat.winner,
+            clashCount: ex.clashCount,
+          });
         }
       } else if (ex.beatPhase === 'CLASH_SHATTER') {
         const DUR = beat.winner ? 0.26 : 0.16;
@@ -1790,6 +1829,12 @@ export class ClashOverlay {
             winner.ringState.mode = 'empty';
             winner.ringState.dieRef = null;
           }
+          this._beatSyncTriggers.push({
+            type: 'BEAT_END',
+            exchangeId: ex.id,
+            leftId: beat.leftId,
+            rightId: beat.rightId,
+          });
           ex.activeBeat = null;
           ex.beatPhase = 'IDLE';
         }
@@ -1845,6 +1890,20 @@ export class ClashOverlay {
             defender.hitFlash = 1.0;
             this._spawnHitVfx(this.agents.get(beat.attackerId), defender, beat, ex.strikeCounter++);
           }
+          this._beatSyncTriggers.push({
+            type: 'ATTACK_STRIKE',
+            exchangeId: ex.id,
+            attackerId: beat.attackerId,
+            targetId: beat.targetId,
+            skillId: beat.skillId || attacker.skillId || null,
+            skillName: beat.skillName || attacker.skillName || null,
+            dieIndex: beat.dieIndex ?? 0,
+            diceTotal: beat.diceTotal ?? null,
+            dmgType: beat.dmgType || 'slash',
+            damage: beat.damage || 0,
+            critical: Boolean(beat.critical),
+            triggeredStagger: Boolean(beat.triggeredStagger),
+          });
         }
         if (ex.beatT >= DUR) {
           ex.beatPhase = 'ATTACK_CONSUME';
@@ -1869,6 +1928,12 @@ export class ClashOverlay {
           if (attacker.barDice.length === 0) {
             attacker.ringState.flowActive = false;
           }
+          this._beatSyncTriggers.push({
+            type: 'BEAT_END',
+            exchangeId: ex.id,
+            leftId: beat.attackerId,
+            rightId: beat.targetId,
+          });
           ex.activeBeat = null;
           ex.beatPhase = 'IDLE';
         }
@@ -1883,6 +1948,18 @@ export class ClashOverlay {
 
     if (beat.kind === 'clash') {
       ex.beatPhase = 'CLASH_ROLL';
+      this._beatSyncTriggers.push({
+        type: 'BEAT_START',
+        exchangeId: ex.id,
+        beatKind: 'clash',
+        leftId: beat.leftId,
+        rightId: beat.rightId,
+        winnerId: beat.winner || null,
+        tie: !beat.winner,
+        clashCount: beat.clashCount || (ex.clashCount + 1),
+        leftSkillId: beat.leftSkillId || null,
+        rightSkillId: beat.rightSkillId || null,
+      });
       for (const [fid, locked, diceArr] of [
         [beat.leftId, beat.leftLocked, beat.leftDice],
         [beat.rightId, beat.rightLocked, beat.rightDice],
@@ -1946,6 +2023,20 @@ export class ClashOverlay {
       attacker.ringState.showNumber = false;
       attacker.ringState.consumeT = 0;
       ex.beatPhase = 'ATTACK_ENTER';
+      this._beatSyncTriggers.push({
+        type: 'BEAT_START',
+        exchangeId: ex.id,
+        beatKind: 'hit',
+        attackerId: beat.attackerId,
+        targetId: beat.targetId,
+        skillId: beat.skillId || attacker.skillId || null,
+        skillName: beat.skillName || attacker.skillName || null,
+        dieIndex: beat.dieIndex ?? 0,
+        diceTotal: beat.diceTotal ?? null,
+        dmgType: beat.dmgType || 'slash',
+        critical: Boolean(beat.critical),
+        triggeredStagger: Boolean(beat.triggeredStagger),
+      });
     }
   }
 
@@ -2203,11 +2294,104 @@ export class ClashOverlay {
     };
   }
 
-  render(dt = 0.016, projCtx = null) {
+  /**
+   * Step choreography beat clocks, VFX lifetimes & HP/balance bar smoothing.
+   * Call BEFORE `WorldRenderer.render(dt, overlay.getBeatSyncFrame())` for exact 0-frame-drift lockstep!
+   */
+  step(dt = 0.016, projCtx = null) {
     const safeDt = Math.min(0.1, Math.max(0.0001, Number(dt) || 0.016));
     this._elapsed += safeDt;
-
+    this._beatSyncTriggers.length = 0;
     this._stepVfxAndAgents(safeDt, projCtx);
+    this._steppedThisFrame = true;
+  }
+
+  /**
+   * Export authoritative beat progress & exact frame trigger events for WorldRenderer 3D character lockstep.
+   */
+  getBeatSyncFrame() {
+    const activeExchanges = [];
+    for (const ex of this.exchanges.values()) {
+      const beat = ex.activeBeat;
+      if (!beat) continue;
+      const speedBoost = ex.animQueue.length > 2 ? 1.85 : (ex.animQueue.length > 0 ? 1.35 : 1.0);
+      let normT = 0;
+      if (beat.kind === 'clash') {
+        if (ex.beatPhase === 'CLASH_ROLL') {
+          normT = Math.min(0.22, (ex.beatT / 0.24) * 0.22);
+        } else if (ex.beatPhase === 'CLASH_PROJECT') {
+          normT = 0.22 + Math.min(1, ex.beatT / 0.24) * 0.14;
+        } else if (ex.beatPhase === 'CLASH_IMPACT') {
+          if (ex.beatT < 0.06) {
+            normT = 0.36 + (ex.beatT / 0.06) * 0.09;
+          } else {
+            normT = 0.45 + Math.min(1, (ex.beatT - 0.06) / 0.18) * 0.20;
+          }
+        } else if (ex.beatPhase === 'CLASH_SHATTER') {
+          const dur = beat.winner ? 0.26 : 0.16;
+          normT = 0.65 + Math.min(1, ex.beatT / dur) * 0.34;
+        }
+        activeExchanges.push({
+          exchangeId: ex.id,
+          beatKind: 'clash',
+          beatPhase: ex.beatPhase,
+          normT,
+          speedBoost,
+          leftId: beat.leftId,
+          rightId: beat.rightId,
+          winnerId: beat.winner || null,
+          tie: !beat.winner,
+          clashCount: ex.clashCount || beat.clashCount || 1,
+        });
+      } else if (beat.kind === 'hit') {
+        if (ex.beatPhase === 'ATTACK_ENTER') {
+          normT = Math.min(0.30, (ex.beatT / 0.18) * 0.30);
+        } else if (ex.beatPhase === 'ATTACK_STRIKE') {
+          if (ex.beatT < 0.07) {
+            normT = 0.30 + (ex.beatT / 0.07) * 0.12;
+          } else {
+            normT = 0.42 + Math.min(1, (ex.beatT - 0.07) / 0.23) * 0.34;
+          }
+        } else if (ex.beatPhase === 'ATTACK_CONSUME') {
+          normT = 0.76 + Math.min(1, ex.beatT / 0.18) * 0.23;
+        }
+        activeExchanges.push({
+          exchangeId: ex.id,
+          beatKind: 'hit',
+          beatPhase: ex.beatPhase,
+          normT,
+          speedBoost,
+          attackerId: beat.attackerId,
+          targetId: beat.targetId,
+          skillId: beat.skillId || null,
+          skillName: beat.skillName || null,
+          dieIndex: beat.dieIndex ?? 0,
+          diceTotal: beat.diceTotal ?? null,
+          dmgType: beat.dmgType || 'slash',
+          critical: Boolean(beat.critical),
+          triggeredStagger: Boolean(beat.triggeredStagger),
+        });
+      }
+    }
+    return {
+      exchanges: activeExchanges,
+      triggers: this._beatSyncTriggers,
+    };
+  }
+
+  /**
+   * Draw all 3D-projected foot rings, polyhedral dice modules, clash numerals & popups using latest projCtx.
+   */
+  draw(projCtx = null) {
+    // Sync agent live interpolated world positions (including freshly applied 3D lunge/clash offsets!)
+    if (projCtx && typeof projCtx.getAgentWorldPos === 'function') {
+      for (const [id, st] of this.agents) {
+        const wp = projCtx.getAgentWorldPos(id);
+        if (wp) {
+          st.pos = [wp[0], wp[1], wp[2]];
+        }
+      }
+    }
 
     const ctx = this.ctx;
     const width = projCtx?.width || this.width;
@@ -2221,6 +2405,7 @@ export class ClashOverlay {
 
     if (!projCtx || !projCtx.viewProjMatrix || !projCtx.viewMatrix) {
       ctx.restore();
+      this._steppedThisFrame = false;
       return;
     }
 
@@ -2319,6 +2504,17 @@ export class ClashOverlay {
     this._drawPopups(ctx, vp, view, width, height);
 
     ctx.restore();
+    this._steppedThisFrame = false;
+  }
+
+  /**
+   * Backwards-compatible unified render call (steps choreography + draws overlay).
+   */
+  render(dt = 0.016, projCtx = null) {
+    if (!this._steppedThisFrame) {
+      this.step(dt, projCtx);
+    }
+    this.draw(projCtx);
   }
 
   _traceGroundPoly(ctx, pts, close) {

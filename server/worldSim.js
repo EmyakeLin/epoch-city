@@ -83,7 +83,7 @@ const LEARNABLE_TACTICS = [
 const RECRUIT_ARCHETYPE_CATALOG = [
   { actionId: 'recruit_katana', archetypeId: 'katana_duelist', name: '黑市契约·太刀剑客', desc: '招募 1 名太刀剑客（白刃近战、蓄势连斩）', costFunds: 115, costEnergy: 15 },
   { actionId: 'recruit_sniper', archetypeId: 'sniper_owl', name: '黑市契约·高台狙击手', desc: '招募 1 名电磁狙击手（高台远射、穿甲裂伤）', costFunds: 125, costEnergy: 20 },
-  { actionId: 'recruit_halberd', archetypeId: 'halberd_bastion', name: '黑市契约·阵地重卫', desc: '招募 1 名重型战戟手（高血量、震颤破衡）', costFunds: 130, costEnergy: 20 },
+  { actionId: 'recruit_halberd', archetypeId: 'halberd_bastion', name: '黑市契约·阵地重卫', desc: '招募 1 名重型战戟手（高血量、震破破衡）', costFunds: 130, costEnergy: 20 },
   { actionId: 'recruit_carbine', archetypeId: 'carbine_raider', name: '黑市契约·突击枪手', desc: '招募 1 名突击步枪手（多段连射、烧伤压制）', costFunds: 115, costEnergy: 15 },
   { actionId: 'recruit_phantom', archetypeId: 'twinblade_phantom', name: '黑市契约·双刃潜袭者', desc: '招募 1 名双刃潜袭者（高速切入、流血裂伤）', costFunds: 120, costEnergy: 15 },
 ];
@@ -135,9 +135,9 @@ function buildLightPointChips() {
     },
     chip_tremor: {
       id: 'chip_tremor',
-      name: '震荡光点',
-      shortTag: '震荡',
-      desc: '命中施加震颤+3；敌方震颤>=6时触发震破失衡',
+      name: '震破光点',
+      shortTag: '震破',
+      desc: '命中施加震破+3；敌方震破>=6时触发震破爆发',
       costFunds: 125,
       costEnergy: 20,
       minPhase: 1,
@@ -393,8 +393,8 @@ function findBuildingAt(x, z, pad = 0) {
 }
 
 function nudgeOutOfBuildings(x, z, pad = 1.1) {
-  let nx = clamp(x, -76, 76);
-  let nz = clamp(z, -56, 56);
+  let nx = clamp(x, -206, 206);
+  let nz = clamp(z, -156, 156);
   for (const b of CITY_MAP_BLUEPRINT.buildings) {
     const hw = b.width / 2 + pad;
     const hd = b.depth / 2 + pad;
@@ -408,7 +408,7 @@ function nudgeOutOfBuildings(x, z, pad = 1.1) {
       }
     }
   }
-  return { x: clamp(nx, -76, 76), z: clamp(nz, -56, 56) };
+  return { x: clamp(nx, -206, 206), z: clamp(nz, -156, 156) };
 }
 
 function preferredCoreType(b) {
@@ -491,24 +491,24 @@ function buildKernelKits() {
     ],
 
     halberd_bastion: [
-      sk('h_b1', '横扫立威', 'basic1', [die('blunt', 3, 2, '施加 震颤 +2'), die('slash', 3, 1)], {}, {
+      sk('h_b1', '横扫立威', 'basic1', [die('blunt', 3, 2, '施加 震破 +2'), die('slash', 3, 1)], {}, {
         hit: add(foe, 'tremor', 2),
-      }, '施加 震颤 +2'),
-      sk('h_b2', '重戟震地', 'basic2', [die('blunt', 4, 2, '施加 震颤 +3'), die('blunt', 3, 2)], {}, {
+      }, '施加 震破 +2'),
+      sk('h_b2', '重戟震地', 'basic2', [die('blunt', 4, 2, '施加 震破 +3'), die('blunt', 3, 2)], {}, {
         clashWon: add(foe, 'tremor', 3),
-      }, '施加 震颤 +3'),
+      }, '施加 震破 +3'),
       sk('h_sp', '铁壁反冲', 'special', [
-        die('blunt', 4, 3, '施加 震颤 +3'), die('blunt', 4, 2), die('slash', 4, 2),
+        die('blunt', 4, 3, '施加 震破 +3'), die('blunt', 4, 2), die('slash', 4, 2),
       ], { energy: 14 }, {
         hit: add(foe, 'tremor', 3),
-      }, '施加 震颤 +3'),
+      }, '施加 震破 +3'),
       sk('h_tc', '固守连环', 'tech', [
         die('blunt', 5, 3), die('blunt', 5, 3), die('slash', 5, 2, '震破爆发'),
       ], { energy: 18 }, {
         hit: [['get', 'last'], ['if', [foe, 'BURST'], []]],
       }, '震破爆发'),
       sk('h_fn', '崩山裂阵', 'ultimate', [
-        die('blunt', 6, 5, '施加 震颤 +4 / 震破'), die('blunt', 6, 4),
+        die('blunt', 6, 5, '施加 震破 +4 / 震破爆发'), die('blunt', 6, 4),
       ], { energy: 32 }, {
         hit: [...add(foe, 'tremor', 4), ['get', 'first'], ['if', [foe, 'BURST'], []]],
       }, '震破爆发', 2),
@@ -584,13 +584,13 @@ function getPlazaFormation(factionId) {
 
 function getCityFormation(factionId) {
   if (factionId === 'f1') {
-    // West frontline edge near b_watchtower_sw & central west avenue (56m from f2, ~8-12s to action)
+    // West Downtown frontline on central west avenue near b_watchtower_sw & b_central_spire
     const spots = [
-      { archetypeId: 'halberd_bastion', x: -28, z: 1.5 },
-      { archetypeId: 'katana_duelist', x: -30, z: 6.5 },
-      { archetypeId: 'twinblade_phantom', x: -29.5, z: -3.5 },
-      { archetypeId: 'carbine_raider', x: -34, z: 3.5 },
-      { archetypeId: 'sniper_owl', x: -35, z: 11.0 },
+      { archetypeId: 'halberd_bastion', x: -36, z: 1.5 },
+      { archetypeId: 'katana_duelist', x: -38.5, z: 6.5 },
+      { archetypeId: 'twinblade_phantom', x: -38, z: -4.0 },
+      { archetypeId: 'carbine_raider', x: -42.5, z: 3.5 },
+      { archetypeId: 'sniper_owl', x: -43.5, z: -2.0 },
     ];
     return spots.map((o) => {
       const p = nudgeOutOfBuildings(o.x, o.z, 1.2);
@@ -598,13 +598,13 @@ function getCityFormation(factionId) {
     });
   }
   if (factionId === 'f2') {
-    // East frontline edge near b_watchtower_ne & central east avenue
+    // East Downtown frontline on central east avenue near b_watchtower_ne & b_civic_exchange
     const spots = [
-      { archetypeId: 'halberd_bastion', x: 28, z: -1.5 },
-      { archetypeId: 'katana_duelist', x: 30, z: -6.5 },
-      { archetypeId: 'twinblade_phantom', x: 29.5, z: 3.5 },
-      { archetypeId: 'carbine_raider', x: 34, z: -3.5 },
-      { archetypeId: 'sniper_owl', x: 35, z: -11.0 },
+      { archetypeId: 'halberd_bastion', x: 36, z: -1.5 },
+      { archetypeId: 'katana_duelist', x: 38.5, z: -6.5 },
+      { archetypeId: 'twinblade_phantom', x: 38, z: 4.0 },
+      { archetypeId: 'carbine_raider', x: 42.5, z: -3.5 },
+      { archetypeId: 'sniper_owl', x: 43.5, z: 2.0 },
     ];
     return spots.map((o) => {
       const p = nudgeOutOfBuildings(o.x, o.z, 1.2);
@@ -867,8 +867,8 @@ function createCityMovement(metaMap, getRoomModuleAt, getSimContext) {
       }
 
       const advance = Math.min(dist, stepDist);
-      a.body.x = clamp(a.body.x + moveX * advance, -76, 76);
-      a.body.z = clamp(a.body.z + moveZ * advance, -56, 56);
+      a.body.x = clamp(a.body.x + moveX * advance, -206, 206);
+      a.body.z = clamp(a.body.z + moveZ * advance, -156, 156);
       faceToward(a, a.body.x + moveX, a.body.z + moveZ);
       a.body.moving = true;
       return dist <= stepDist + 0.15;
@@ -978,10 +978,10 @@ function createCityMovement(metaMap, getRoomModuleAt, getSimContext) {
             const push = (MIN_SEPARATION - dist) * 0.5 + 0.005;
             const nx = dist > 1e-4 ? dx / dist : ((i % 2 === 0 ? 1 : -1) * 0.707);
             const nz = dist > 1e-4 ? dz / dist : ((j % 2 === 0 ? 1 : -1) * 0.707);
-            a.body.x = clamp(a.body.x - nx * push, -76, 76);
-            a.body.z = clamp(a.body.z - nz * push, -56, 56);
-            b.body.x = clamp(b.body.x + nx * push, -76, 76);
-            b.body.z = clamp(b.body.z + nz * push, -56, 56);
+            a.body.x = clamp(a.body.x - nx * push, -206, 206);
+            a.body.z = clamp(a.body.z - nz * push, -156, 156);
+            b.body.x = clamp(b.body.x + nx * push, -206, 206);
+            b.body.z = clamp(b.body.z + nz * push, -156, 156);
           }
         }
         if (!a.body.buildingId) {
@@ -1018,6 +1018,93 @@ function createCityMovement(metaMap, getRoomModuleAt, getSimContext) {
         const speed = SIM_CONFIG.BASE_MOVE_SPEED * speedMult;
         const stepDist = speed * dtSec;
 
+        // Clear disengaging flag once safely out of combat and clear of immediate threat
+        if (meta?.disengaging && !a.inCombat && !a.exchange && !a.decl) {
+          let nearestEnemyD = Infinity;
+          for (const other of actors) {
+            if (other.team === a.team || other.retreated || other.hp <= 0) continue;
+            const d3 = hypot3D(a.body, other.body);
+            if (d3 < nearestEnemyD) nearestEnemyD = d3;
+          }
+          if (nearestEnemyD >= 18.0 || ctx.factionTactics?.[a.team] !== TACTIC_MODES.DISENGAGE) {
+            meta.disengaging = false;
+          }
+        }
+
+        // In-combat 「撤离」 tactic: agent stays ON THE 3D FIELD and physically runs away from enemies
+        // toward faction safe vector until combat disengagement completes (NEVER vanishes off-field!)
+        const tacticDisengaging = Boolean(
+          !a.exchange
+          && (meta?.disengaging
+            || (a.inCombat && (meta?.effectiveTactic === TACTIC_MODES.DISENGAGE || ctx.factionTactics?.[a.team] === TACTIC_MODES.DISENGAGE))),
+        );
+        if (tacticDisengaging && (a.inCombat || meta?.disengaging)) {
+          if (meta) {
+            meta.disengaging = true;
+            meta.guarding = false;
+          }
+          if (a.decl) a.decl = null;
+          if (a.scout) a.scout = null;
+          pending = true;
+          if (dtMs > 0) {
+            let awayX = 0;
+            let awayZ = 0;
+            let nearEnemies = 0;
+            for (const other of actors) {
+              if (other.team === a.team || other.retreated || other.hp <= 0) continue;
+              const d3 = hypot3D(a.body, other.body);
+              if (d3 < 45.0) {
+                const dx = a.body.x - other.body.x;
+                const dz = a.body.z - other.body.z;
+                const d2 = Math.max(0.25, Math.hypot(dx, dz));
+                const w = 1 / d2;
+                awayX += (dx / d2) * w;
+                awayZ += (dz / d2) * w;
+                nearEnemies++;
+              }
+            }
+            const awayLen = Math.hypot(awayX, awayZ);
+            if (awayLen > 1e-4) {
+              awayX /= awayLen;
+              awayZ /= awayLen;
+            }
+            const preset = FACTION_BY_ID.get(a.team);
+            const safeX = preset?.spawnX ?? (a.team === 'f1' ? -102 : a.team === 'f2' ? 102 : 0);
+            const safeZ = preset?.spawnZ ?? (a.team === 'f1' ? -30 : a.team === 'f2' ? 30 : 0);
+            const toSafeX = safeX - a.body.x;
+            const toSafeZ = safeZ - a.body.z;
+            const safeLen = Math.hypot(toSafeX, toSafeZ);
+            let dirX = awayX;
+            let dirZ = awayZ;
+            if (safeLen > 1e-3) {
+              const sw = nearEnemies > 0 ? 0.35 : 1.0;
+              dirX = dirX * (nearEnemies > 0 ? 0.65 : 0) + (toSafeX / safeLen) * sw;
+              dirZ = dirZ * (nearEnemies > 0 ? 0.65 : 0) + (toSafeZ / safeLen) * sw;
+            }
+            const alen = Math.hypot(dirX, dirZ);
+            dirX = alen > 1e-4 ? dirX / alen : (a.team === 'f1' ? -1 : 1);
+            dirZ = alen > 1e-4 ? dirZ / alen : 0;
+            const escapeDist = stepDist * 1.18;
+            if (a.body.buildingId) {
+              // Exit building to safe street coordinate
+              moveAlongBuildingRoute(a, {
+                x: clamp(a.body.x + dirX * 28, -206, 206),
+                z: clamp(a.body.z + dirZ * 28, -156, 156),
+                floorIndex: 0,
+                buildingId: null,
+              }, escapeDist, dtSec);
+            } else {
+              stepHorizontalToward(
+                a,
+                clamp(a.body.x + dirX * 24, -206, 206),
+                clamp(a.body.z + dirZ * 24, -156, 156),
+                escapeDist,
+              );
+            }
+          }
+          continue;
+        }
+
         const rawTarget = typeof targetOf === 'function' ? targetOf(a) : null;
         const hasActiveCombatTarget = Boolean(a.decl || a.exchange);
         const allowScoutChase = Boolean(
@@ -1025,12 +1112,17 @@ function createCityMovement(metaMap, getRoomModuleAt, getSimContext) {
           && rawTarget
           && !meta?.moveTarget
           && !meta?.guarding
+          && !meta?.disengaging
           && (ctx.mode === '5v5' || hypot3D(a.body, rawTarget.body) <= 32.0),
         );
         const target = (hasActiveCombatTarget || allowScoutChase) ? rawTarget : null;
 
         if (target && !target.retreated && target.hp > 0 && target !== a) {
           if (dtMs > 0) faceToward(a, target.body.x, target.body.z);
+          if (meta?.disengaging && a.exchange) {
+            // While defending a clash during disengage, hold defensive spacing instead of charging forward
+            continue;
+          }
           if (!inReach(a, target)) {
             pending = true;
             if (dtMs > 0) {
@@ -1047,11 +1139,9 @@ function createCityMovement(metaMap, getRoomModuleAt, getSimContext) {
           continue;
         }
 
-        // Out of combat: process Operations Card / AI moveTarget
+        // Out of combat: process Operations Card (Move OR Guard-at-location) / AI moveTarget
         if (meta?.moveTarget && !a.inCombat && !a.exchange && !a.decl) {
-          if (meta.guarding) {
-            meta.moveTarget = null;
-          } else if (dtMs > 0) {
+          if (dtMs > 0) {
             const arrived = moveAlongBuildingRoute(a, meta.moveTarget, stepDist, dtSec);
             if (arrived) {
               meta.moveTarget = null;
@@ -1108,6 +1198,7 @@ function createCityMovement(metaMap, getRoomModuleAt, getSimContext) {
           meta.guardDefBonus = 0;
         }
         meta.guarding = false;
+        meta.disengaging = false;
         meta.clinicAssistedDeployment = -1;
         a.guardFor = [];
         a.incoming = {};
@@ -1127,6 +1218,7 @@ function createCityMovement(metaMap, getRoomModuleAt, getSimContext) {
       distanceToPoint,
       getEffectiveSight,
       getWeaponRange,
+      applyCollisionSeparation,
       addActor(a) {
         initBody(a);
         applyCollisionSeparation();
@@ -1135,7 +1227,7 @@ function createCityMovement(metaMap, getRoomModuleAt, getSimContext) {
   };
 }
 
-export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', autoRedeploy = true } = {}) {
+export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', autoRedeploy = false } = {}) {
   let currentSeed = Number.isFinite(Number(seed)) ? (Number(seed) >>> 0) : 417;
   let tick = 0;
   let simTimeMs = 0;
@@ -1300,7 +1392,7 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
           id: `ws_ammo_${cycleTag}`,
           actionId: 'resupply_ammo',
           name: '全队穿甲弹药整备',
-          desc: '所有在场火器干员弹药立刻补满',
+          desc: '所有在场火器代理人弹药立刻补满',
           baseCostFunds: 45,
           costEnergy: 0,
           stock: 4,
@@ -1352,7 +1444,7 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
           id: `sh_medkit_${cycleTag}`,
           actionId: 'field_medkit',
           name: '野战纯能急救包',
-          desc: '在场友军回复 +35 生命/+15 纯能，并加速场下撤退干员返场',
+          desc: '在场友军回复 +35 生命/+15 纯能，并加速场下撤退代理人返场',
           baseCostFunds: 70,
           costEnergy: 0,
           stock: 3,
@@ -1475,7 +1567,7 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
         id,
         kind: 'capture_building',
         title: `夺取 ${targetB.name}`,
-        desc: `派遣干员进入并占领 ${targetB.name}`,
+        desc: `派遣代理人进入并占领 ${targetB.name}`,
         targetBuildingId: targetB.id,
         x: targetB.x,
         z: targetB.z,
@@ -1530,8 +1622,8 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
     return {
       id,
       kind: 'repel_agents',
-      title: '击退敌方干员',
-      desc: '在城区交锋中迫使 3 名敌方干员战败撤退',
+      title: '击退敌方代理人',
+      desc: '在城区交锋中迫使 3 名敌方代理人战败撤退',
       targetBuildingId: null,
       x: 0,
       z: 0,
@@ -1697,8 +1789,10 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
       moveBoostUntil: 0,
       moveBoostMult: 1,
       guarding: false,
+      guardPost: null,
       guardFacingDeg: 0,
       guardDefBonus: 0,
+      disengaging: false,
       sniperDeckGuardActive: false,
       daySniperBonusActive: false,
       chips: [],
@@ -1746,11 +1840,16 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
   }
 
   function getSimContext() {
+    const factionTactics = {};
+    for (const [fid, f] of factionState.entries()) {
+      factionTactics[fid] = f.tactic;
+    }
     return {
       mode: currentMode,
       simTimeMs,
       timeOfDay,
       dayNight: computeDayNight(timeOfDay),
+      factionTactics,
     };
   }
 
@@ -1894,6 +1993,31 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
           gives: 1,
           run: () => simTimeMs + 150,
         },
+        WITHDRAWING: {
+          take: 1,
+          gives: 1,
+          run: (_, a) => {
+            const meta = metaMap.get(a.id);
+            const eff = meta?.effectiveTactic || factionState.get(a.team)?.tactic || TACTIC_MODES.HOLD;
+            return eff === TACTIC_MODES.DISENGAGE || Boolean(meta?.disengaging);
+          },
+        },
+        TACTICAL_EXIT: {
+          take: 1,
+          gives: 0,
+          run: (_, a) => {
+            // 「撤离」战术：绝不直接消失或掉落物资！停止新接敌，在 3D 地图上实体拉远脱离交战区
+            const meta = metaMap.get(a.id);
+            if (meta) {
+              meta.disengaging = true;
+              meta.guarding = false;
+            }
+            a.decl = null;
+            a.scout = null;
+            a.queuedSlot = null;
+            if (!a.exchange) a.phase = a.rest ? 'resting' : 'ready';
+          },
+        },
       },
       pipelines: customPipelines,
       movement(actors, arena, byId) {
@@ -1991,7 +2115,7 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
     } else if (ev.type === 'retreat') {
       effectText = ev.cause === 'planned' ? '计划撤退' : '战败撤退';
     } else if (ev.type === 'deploy') {
-      effectText = '干员部署';
+      effectText = '代理人部署';
     } else if (ev.type === 'medical') {
       effectText = '医疗加速';
     } else if (ev.type === 'collect') {
@@ -2016,6 +2140,7 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
       defenderRolls: ev.right ?? null,
       shatteredIndex: ev.type === 'clash' && winnerId ? 0 : null,
       dieIndex: ev.dieIndex ?? 0,
+      diceTotal: ev.diceTotal ?? null,
       roll: ev.roll ?? null,
       dmgType: ev.kind ?? null,
       damage: ev.damage ?? ev.overflow ?? null,
@@ -2023,9 +2148,17 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
       crit: Boolean(ev.critical),
       effectText,
       skillName: ev.skill ?? null,
+      skillId: ev.skillId ?? null,
+      skillType: ev.skillType ?? null,
+      tie: ev.type === 'clash' ? !winnerId : false,
+      cause: ev.cause ?? null,
       passive: Boolean(ev.passive),
       ...(ev.unopposed !== undefined ? { unopposed: Boolean(ev.unopposed) } : {}),
       ...(ev.reply !== undefined ? { replySkillName: ev.reply ?? null } : {}),
+      ...(ev.replySkillId !== undefined ? { replySkillId: ev.replySkillId ?? null } : {}),
+      ...(ev.replySkillType !== undefined ? { replySkillType: ev.replySkillType ?? null } : {}),
+      ...(ev.leftSkillId !== undefined ? { leftSkillId: ev.leftSkillId ?? null } : {}),
+      ...(ev.rightSkillId !== undefined ? { rightSkillId: ev.rightSkillId ?? null } : {}),
       ...(ev.leftLocked !== undefined ? { attackerLocked: Boolean(ev.leftLocked) } : {}),
       ...(ev.rightLocked !== undefined ? { defenderLocked: Boolean(ev.rightLocked) } : {}),
       ...(Array.isArray(ev.leftDice) ? { attackerDice: ev.leftDice } : {}),
@@ -2103,27 +2236,8 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
           meta.guardDefBonus = desiredDefBonus;
         }
 
-        // Directional front-arc cover bonus (+0.08 extra damage reduction if nearest enemy is inside 140deg front arc)
-        let directionalBonus = 0;
-        let nearestEnemy = null;
-        let nearestDist = Infinity;
-        for (const other of aliveActors) {
-          if (other.team === ra.team) continue;
-          const d = hypotXZ(a.body, other.position);
-          if (d < nearestDist) {
-            nearestDist = d;
-            nearestEnemy = other;
-          }
-        }
-        if (nearestEnemy) {
-          const bearingRad = Math.atan2(nearestEnemy.position.x - a.body.x, nearestEnemy.position.z - a.body.z);
-          const bearingDeg = normalizeDeg((bearingRad * 180) / Math.PI);
-          if (angleDiffDeg(bearingDeg, meta.guardFacingDeg ?? 0) <= 70) {
-            directionalBonus = 0.08;
-          }
-        }
-
-        const penalty = 0.18 + guardUpgrade * 0.05 + directionalBonus;
+        // Solid all-around fortification defense bonus (no artificial directional cone)
+        const penalty = 0.24 + guardUpgrade * 0.05;
         a.incoming = { defender: [{ penalty }] };
         // Guard nearby allies (within 10m or same building/floor)
         const allies = aliveByFaction.get(ra.team) || [];
@@ -2251,7 +2365,7 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
             intruderFactionId: intruder.team,
             buildingId: bId,
             buildingName: bState.name,
-            effectText: `警报：敌方干员突入 ${bState.name} 训练场！`,
+            effectText: `警报：敌方代理人突入 ${bState.name} 训练场！`,
           });
         }
       }
@@ -2543,12 +2657,22 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
         }
         if (actorObj) {
           if (effTactic === TACTIC_MODES.DISENGAGE) {
-            if (!a.exchange && !a.retreated && a.hp > 0 && overrideMap?.has(a.team)) {
-              battle.withdraw(a.id, false);
+            if (!a.retreated && a.hp > 0) {
+              if (meta) {
+                meta.disengaging = true;
+                meta.guarding = false;
+              }
+              if (!a.exchange) {
+                actorObj.decl = null;
+                actorObj.scout = null;
+              }
             }
           } else if (effTactic === TACTIC_MODES.PRESS || effTactic === 'flank_burst' || effTactic === 'residual_ammo_press') {
+            if (meta) meta.disengaging = false;
             actorObj.nextDeclareFactor = Math.min(actorObj.nextDeclareFactor, effTactic === 'flank_burst' ? 0.80 : 0.86);
             actorObj.nextWaitFactor = Math.min(actorObj.nextWaitFactor, effTactic === 'residual_ammo_press' ? 0.86 : 0.92);
+          } else if (meta) {
+            meta.disengaging = false;
           }
         }
       }
@@ -2649,15 +2773,27 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
         switch (rule.action) {
           case 'disengage':
           case 'retreat_medical': {
-            if (matchedZone) {
-              setZoneTactic(f.id, { zoneId: matchedZone.id, tactic: TACTIC_MODES.DISENGAGE });
-              executed = true;
-            } else if (matchedAlly) {
-              if (!matchedAlly.exchange && battle.withdraw(matchedAlly.id, true)) {
+            if (rule.action === 'disengage') {
+              if (matchedZone) {
+                setZoneTactic(f.id, { zoneId: matchedZone.id, tactic: TACTIC_MODES.DISENGAGE });
+                executed = true;
+              } else if (matchedAlly) {
+                const m = metaMap.get(matchedAlly.id);
+                const ao = battle.getActor(matchedAlly.id);
+                if (m) m.disengaging = true;
+                if (ao && !ao.exchange) {
+                  ao.decl = null;
+                  ao.scout = null;
+                }
                 executed = true;
               }
-            }
-            if (rule.action === 'retreat_medical') {
+            } else {
+              if (matchedZone) {
+                setZoneTactic(f.id, { zoneId: matchedZone.id, tactic: TACTIC_MODES.DISENGAGE });
+                executed = true;
+              } else if (matchedAlly && !matchedAlly.inCombat && !matchedAlly.exchange && battle.withdraw(matchedAlly.id, true)) {
+                executed = true;
+              }
               for (const ra of myActors) {
                 if (ra.retreated && battle.treat(ra.id)) {
                   executed = true;
@@ -3197,6 +3333,8 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
     });
 
     return {
+      id: action.skill.id,
+      type: action.skill.type,
       name: action.skill.name,
       dice,
     };
@@ -3383,8 +3521,10 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
         alive: !ra.retreated && ra.hp > 0,
         deployed: true,
         retreated: ra.retreated,
+        redeployReady: Boolean(ra.retreated && simTimeMs >= ra.returnAt),
         redeployRemainingMs: ra.retreated ? Math.max(0, Math.round(ra.returnAt - simTimeMs)) : 0,
         redeployTotalMs: SIM_CONFIG.BASE_REDEPLOY_SEC * 1000,
+        disengaging: Boolean(meta?.disengaging),
         animState,
         expression,
         hp: Math.round(ra.hp * 10) / 10,
@@ -3462,8 +3602,8 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
 
   function validateAgentOwnership(factionId, agentId) {
     const a = battle.getActor(agentId);
-    if (!a) return { ok: false, error: '干员不存在' };
-    if (a.team !== factionId) return { ok: false, error: '无权操控其他阵营干员' };
+    if (!a) return { ok: false, error: '代理人不存在' };
+    if (a.team !== factionId) return { ok: false, error: '无权操控其他阵营代理人' };
     return { ok: true, actor: a };
   }
 
@@ -3480,6 +3620,22 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
     const f = factionState.get(factionId);
     if (!f || !kernelKey) return { ok: false, error: '无效阵营或战术模式' };
     f.tactic = normalized;
+    for (const meta of metaMap.values()) {
+      if (meta.factionId === factionId) {
+        if (normalized === TACTIC_MODES.DISENGAGE) {
+          const ao = battle.getActor(meta.id);
+          if (ao && ao.inCombat && !ao.retreated && ao.hp > 0) {
+            meta.disengaging = true;
+            if (!ao.exchange) {
+              ao.decl = null;
+              ao.scout = null;
+            }
+          }
+        } else {
+          meta.disengaging = false;
+        }
+      }
+    }
     battle.setTactic(factionId, kernelKey);
     return { ok: true, tactic: normalized };
   }
@@ -3507,11 +3663,19 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
         if (meta && meta.factionId === factionId) {
           meta.effectiveTactic = normalized;
           if (actorObj) {
-            if (normalized === TACTIC_MODES.DISENGAGE && !actorObj.exchange && !actorObj.retreated && actorObj.hp > 0) {
-              battle.withdraw(id, false);
+            if (normalized === TACTIC_MODES.DISENGAGE && !actorObj.retreated && actorObj.hp > 0) {
+              meta.disengaging = true;
+              meta.guarding = false;
+              if (!actorObj.exchange) {
+                actorObj.decl = null;
+                actorObj.scout = null;
+              }
             } else if (normalized === TACTIC_MODES.PRESS || normalized === 'flank_burst' || normalized === 'residual_ammo_press') {
+              meta.disengaging = false;
               actorObj.nextDeclareFactor = Math.min(actorObj.nextDeclareFactor, 0.84);
               actorObj.nextWaitFactor = Math.min(actorObj.nextWaitFactor, 0.90);
+            } else {
+              meta.disengaging = false;
             }
           }
         }
@@ -3550,7 +3714,7 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
     const f = factionState.get(factionId);
     if (!f) return { ok: false, error: '未知阵营' };
     if (!BASE_OP_COOLDOWNS_MS[cardType]) return { ok: false, error: '未知行动牌类型' };
-    if (!Array.isArray(agentIds) || agentIds.length === 0) return { ok: false, error: '未选中任何干员' };
+    if (!Array.isArray(agentIds) || agentIds.length === 0) return { ok: false, error: '未选中任何代理人' };
 
     // Strict ownership check across all requested agentIds
     for (const id of agentIds) {
@@ -3570,6 +3734,39 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
       .filter((a) => a.team === factionId && !a.retreated && a.hp > 0)
       .map((a) => a.id);
 
+    function resolveDest(tgt) {
+      if (tgt?.buildingId && BUILDING_BY_ID.has(tgt.buildingId)) {
+        const b = BUILDING_BY_ID.get(tgt.buildingId);
+        const floorIdx = clamp(Number(tgt.floorIndex ?? 0), 0, b.floors.length - 1);
+        const roomCount = b.floors[floorIdx]?.rooms?.length || 1;
+        let roomIdx = 0;
+        if (tgt.roomIdx !== undefined && tgt.roomIdx !== null) {
+          roomIdx = clamp(Number(tgt.roomIdx), 0, roomCount - 1);
+        } else if (Number.isFinite(tgt.x) && Number.isFinite(tgt.z) && roomCount > 1) {
+          let bestD = Infinity;
+          for (let ri = 0; ri < roomCount; ri++) {
+            const c = getRoomWorldCenter(b, floorIdx, ri);
+            const d = Math.hypot(tgt.x - c.x, tgt.z - c.z);
+            if (d < bestD) {
+              bestD = d;
+              roomIdx = ri;
+            }
+          }
+        }
+        const center = getRoomWorldCenter(b, floorIdx, roomIdx);
+        return { x: center.x, z: center.z, floorIndex: floorIdx, buildingId: b.id };
+      }
+      if (Number.isFinite(tgt?.x) && Number.isFinite(tgt?.z)) {
+        const buildingAt = findBuildingAt(tgt.x, tgt.z, 0);
+        if (buildingAt) {
+          const floorIdx = clamp(Number(tgt.floorIndex ?? 0), 0, buildingAt.floors.length - 1);
+          return { x: tgt.x, z: tgt.z, floorIndex: floorIdx, buildingId: buildingAt.id };
+        }
+        return { x: clamp(tgt.x, -206, 206), z: clamp(tgt.z, -156, 156), floorIndex: 0, buildingId: null };
+      }
+      return null;
+    }
+
     let applied = 0;
     for (const id of agentIds) {
       const a = battle.getActor(id);
@@ -3579,38 +3776,11 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
       if (a.inCombat || a.exchange !== null || a.decl !== null) continue;
 
       if (cardType === OPERATION_CARD_TYPES.MOVE) {
-        let dest = null;
-        if (target?.buildingId && BUILDING_BY_ID.has(target.buildingId)) {
-          const b = BUILDING_BY_ID.get(target.buildingId);
-          const floorIdx = clamp(Number(target.floorIndex ?? 0), 0, b.floors.length - 1);
-          const roomCount = b.floors[floorIdx]?.rooms?.length || 1;
-          let roomIdx = 0;
-          if (target.roomIdx !== undefined && target.roomIdx !== null) {
-            roomIdx = clamp(Number(target.roomIdx), 0, roomCount - 1);
-          } else if (Number.isFinite(target.x) && Number.isFinite(target.z) && roomCount > 1) {
-            let bestD = Infinity;
-            for (let ri = 0; ri < roomCount; ri++) {
-              const c = getRoomWorldCenter(b, floorIdx, ri);
-              const d = Math.hypot(target.x - c.x, target.z - c.z);
-              if (d < bestD) {
-                bestD = d;
-                roomIdx = ri;
-              }
-            }
-          }
-          const center = getRoomWorldCenter(b, floorIdx, roomIdx);
-          dest = { x: center.x, z: center.z, floorIndex: floorIdx, buildingId: b.id };
-        } else if (Number.isFinite(target?.x) && Number.isFinite(target?.z)) {
-          const buildingAt = findBuildingAt(target.x, target.z, 0);
-          if (buildingAt) {
-            const floorIdx = clamp(Number(target.floorIndex ?? 0), 0, buildingAt.floors.length - 1);
-            dest = { x: target.x, z: target.z, floorIndex: floorIdx, buildingId: buildingAt.id };
-          } else {
-            dest = { x: clamp(target.x, -76, 76), z: clamp(target.z, -56, 56), floorIndex: 0, buildingId: null };
-          }
-        }
+        const dest = resolveDest(target);
         if (dest) {
           meta.guarding = false;
+          meta.guardPost = null;
+          meta.disengaging = false;
           a.guardFor = [];
           meta.moveTarget = dest;
           if (upgradeLvl > 0) {
@@ -3624,18 +3794,25 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
         a.preparedUntil = simTimeMs + durSec * 1000;
         applied++;
       } else if (cardType === OPERATION_CARD_TYPES.GUARD) {
-        const facingDeg = normalizeDeg(target?.facingDeg ?? 0);
-        const facingRad = (facingDeg * Math.PI) / 180;
-        meta.moveTarget = null;
+        const guardDest = resolveDest(target);
+        meta.disengaging = false;
         meta.guarding = true;
-        meta.guardFacingDeg = facingDeg;
-        a.body.yaw = facingRad;
-        a.body.heading = { x: Math.sin(facingRad), y: Math.cos(facingRad) };
+        meta.guardPost = guardDest;
+        meta.moveTarget = guardDest; // null -> immediate guard in place; non-null -> move to defense spot & guard!
+        if (target && Number.isFinite(Number(target.facingDeg))) {
+          const facingDeg = normalizeDeg(target.facingDeg);
+          const facingRad = (facingDeg * Math.PI) / 180;
+          meta.guardFacingDeg = facingDeg;
+          a.body.yaw = facingRad;
+          a.body.heading = { x: Math.sin(facingRad), y: Math.cos(facingRad) };
+        }
         a.guardFor = [...allyIds];
         applied++;
       } else if (cardType === OPERATION_CARD_TYPES.RETREAT) {
         meta.moveTarget = null;
         meta.guarding = false;
+        meta.guardPost = null;
+        meta.disengaging = false;
         a.guardFor = [];
         if (battle.withdraw(id, true)) {
           if (upgradeLvl > 0) {
@@ -3647,7 +3824,7 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
     }
 
     if (applied === 0) {
-      return { ok: false, error: '所选干员均在交战中或无法执行该行动牌' };
+      return { ok: false, error: '所选代理人均在交战中或无法执行该行动牌' };
     }
 
     // Apply guard modifiers immediately so snapshot reflects them right away
@@ -3662,8 +3839,7 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
       cardType,
       factionId,
       applied,
-      facingDeg: cardType === OPERATION_CARD_TYPES.GUARD ? normalizeDeg(target?.facingDeg ?? 0) : undefined,
-      effectText: `执行 ${cardType} (${applied}名干员)`,
+      effectText: `执行 ${cardType} (${applied}名代理人)`,
     });
     return { ok: true, applied, cooldownMs: maxCd };
   }
@@ -3672,7 +3848,7 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
     const chipDef = LIGHT_POINT_CHIPS[chipId];
     if (!chipDef) return { ok: false, error: '未知光点芯片' };
     if (meta.chips.length >= MAX_CHIPS_PER_AGENT) {
-      return { ok: false, error: '该干员光点芯片槽位已满（上限 2 枚）' };
+      return { ok: false, error: '该代理人光点芯片槽位已满（上限 2 枚）' };
     }
 
     if (!meta.kitCloned) {
@@ -3806,7 +3982,7 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
       extraResult = { recruitedAgentId: newId, archetypeId: arch.id, level: recruitLevel };
       effectText = `${f.name} 招募 ${newName}（Lv.${recruitLevel}）入列`;
     } else if (offer.effect === 'stim') {
-      if (aliveAllies.length === 0) return { ok: false, error: '当前无在场友军干员' };
+      if (aliveAllies.length === 0) return { ok: false, error: '当前无在场友军代理人' };
       let boosted = 0;
       for (const ra of aliveAllies) {
         const a = battle.getActor(ra.id);
@@ -3824,7 +4000,7 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
       let targetSnap = null;
       if (requestedAgentId) {
         targetSnap = aliveAllies.find((a) => a.id === requestedAgentId) || null;
-        if (!targetSnap) return { ok: false, error: '目标干员不在场，无法装配芯片' };
+        if (!targetSnap) return { ok: false, error: '目标代理人不在场，无法装配芯片' };
       } else {
         targetSnap = [...aliveAllies]
           .filter((a) => (metaMap.get(a.id)?.chips?.length || 0) < MAX_CHIPS_PER_AGENT)
@@ -3836,7 +4012,7 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
           })[0] || null;
       }
       if (!targetSnap) {
-        return { ok: false, error: '没有可装配芯片的在场友军干员（每名上限 2 枚）' };
+        return { ok: false, error: '没有可装配芯片的在场友军代理人（每名上限 2 枚）' };
       }
       const actorObj = battle.getActor(targetSnap.id);
       const targetMeta = metaMap.get(targetSnap.id);
@@ -3856,8 +4032,8 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
           refilled++;
         }
       }
-      if (refilled === 0) return { ok: false, error: '当前无在场火器干员需要补弹' };
-      effectText = `${offer.name}：${refilled} 名火器干员弹药补满`;
+      if (refilled === 0) return { ok: false, error: '当前无在场火器代理人需要补弹' };
+      effectText = `${offer.name}：${refilled} 名火器代理人弹药补满`;
     } else if (offer.effect === 'armor') {
       let targetSnap = null;
       if (requestedAgentId) {
@@ -3865,7 +4041,7 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
       } else {
         targetSnap = [...aliveAllies].sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp))[0] || null;
       }
-      if (!targetSnap) return { ok: false, error: '没有在场友军干员可加装装甲' };
+      if (!targetSnap) return { ok: false, error: '没有在场友军代理人可加装装甲' };
       const actorObj = battle.getActor(targetSnap.id);
       actorObj.maxHp += 18;
       actorObj.hp = Math.min(actorObj.maxHp, actorObj.hp + 35);
@@ -3897,7 +4073,7 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
         }
       }
       extraResult = { healed, treated };
-      effectText = `${offer.name}：回复 ${healed} 名干员，加速 ${treated} 名返场`;
+      effectText = `${offer.name}：回复 ${healed} 名代理人，加速 ${treated} 名返场`;
     } else if (offer.effect === 'drill') {
       let drilled = 0;
       for (const ra of myActors) {
@@ -3914,7 +4090,7 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
       }
       if (drilled === 0) return { ok: false, error: '全员演训等级已达上限' };
       extraResult = { drilled };
-      effectText = `${offer.name}：${drilled} 名干员永久晋升 +1 级`;
+      effectText = `${offer.name}：${drilled} 名代理人永久晋升 +1 级`;
     } else if (offer.effect === 'tactic') {
       const nextTactic = LEARNABLE_TACTICS.find((t) => !f.learnedTactics.includes(t.id));
       if (!nextTactic) return { ok: false, error: '已习得全部高阶战术' };
@@ -3980,11 +4156,48 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
     return ok ? { ok: true } : { ok: false, error: '距离过远或掉落物已失效' };
   }
 
-  function redeploy(factionId, agentId) {
+  function redeploy(factionId, agentId, target = null) {
     const check = validateAgentOwnership(factionId, agentId);
     if (!check.ok) return check;
     const ok = battle.redeploy(agentId);
-    return ok ? { ok: true } : { ok: false, error: '再部署冷却未完成' };
+    if (!ok) return { ok: false, error: '部署冷却未完成' };
+
+    const a = check.actor;
+    if (a && target && typeof target === 'object') {
+      if (target.buildingId && BUILDING_BY_ID.has(target.buildingId)) {
+        const b = BUILDING_BY_ID.get(target.buildingId);
+        const floorIdx = clamp(Number(target.floorIndex ?? 0), 0, b.floors.length - 1);
+        const center = getRoomWorldCenter(b, floorIdx, 0);
+        a.body.buildingId = b.id;
+        a.body.floorIndex = floorIdx;
+        a.body.x = center.x;
+        a.body.y = getFloorY(floorIdx);
+        a.body.z = center.z;
+      } else if (Number.isFinite(Number(target.x)) && Number.isFinite(Number(target.z))) {
+        const tx = Number(target.x);
+        const tz = Number(target.z);
+        const buildingAt = findBuildingAt(tx, tz, 0);
+        if (buildingAt) {
+          const floorIdx = clamp(Number(target.floorIndex ?? 0), 0, buildingAt.floors.length - 1);
+          a.body.buildingId = buildingAt.id;
+          a.body.floorIndex = floorIdx;
+          a.body.x = tx;
+          a.body.y = getFloorY(floorIdx);
+          a.body.z = tz;
+        } else {
+          const p = nudgeOutOfBuildings(tx, tz, 1.0);
+          a.body.buildingId = null;
+          a.body.floorIndex = 0;
+          a.body.x = p.x;
+          a.body.y = SIM_CONFIG.SIDEWALK_Y;
+          a.body.z = p.z;
+        }
+      }
+      if (lastMovementAdapter?.applyCollisionSeparation) {
+        lastMovementAdapter.applyCollisionSeparation();
+      }
+    }
+    return { ok: true };
   }
 
   function treat(factionId, agentId) {

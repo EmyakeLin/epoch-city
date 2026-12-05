@@ -50,6 +50,10 @@ import {
   getConeRadiusAtY,
   computeEngagementFormation,
   getFactionColorHex,
+  SKILL_MOVE_CLIPS,
+  CLASH_CLIPS,
+  TACTICAL_CLIPS_BY_WEAPON,
+  ALL_SKILL_IDS,
 } from './index.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -148,8 +152,8 @@ console.log('=== Epoch City Modular 3D Models Verification ===\n');
 // ---------------------------------------------------------------------------
 {
   const city = assembleCityFromBlueprint(CITY_MAP_BLUEPRINT);
-  assert.equal(city.buildings.length, 12, 'Must assemble all 12 buildings from CITY_MAP_BLUEPRINT');
-  assert.equal(CITY_MAP_BLUEPRINT.buildings.length, 12);
+  assert.equal(city.buildings.length, CITY_MAP_BLUEPRINT.buildings.length, 'Must assemble all buildings from CITY_MAP_BLUEPRINT');
+  assert.ok(CITY_MAP_BLUEPRINT.buildings.length >= 24, `Expected >= 24 buildings in 440x340m city, got ${CITY_MAP_BLUEPRINT.buildings.length}`);
 
   for (const recipe of CITY_MAP_BLUEPRINT.buildings) {
     const b = city.buildingsById.get(recipe.id);
@@ -537,7 +541,167 @@ console.log('=== Epoch City Modular 3D Models Verification ===\n');
       }
     }
   }
-  console.log(`[PASS] Test 8: All ${roomsAudited} modular rooms across 12 buildings are 100% clear of stairwell/elevator cores.`);
+  console.log(`[PASS] Test 8: All ${roomsAudited} modular rooms across ${city.buildings.length} buildings are 100% clear of stairwell/elevator cores.`);
+}
+
+// ---------------------------------------------------------------------------
+// TEST 9: Full 5x25 Skill Clips (66 Dice) + Clash + Tactical Clips Sub-Mesh Zero-Clipping & 2-Bone Audit
+// ---------------------------------------------------------------------------
+{
+  assert.equal(ALL_SKILL_IDS.length, 25, `Expected 25 skill IDs in SKILL_MOVE_CLIPS, got ${ALL_SKILL_IDS.length}`);
+  const weaponToArch = new Map(AGENT_ARCHETYPES.map((a) => [a.weaponType, a]));
+  const rigByWeapon = new Map();
+  for (const arch of AGENT_ARCHETYPES) {
+    rigByWeapon.set(arch.weaponType, createCharacterModel(arch, 0x00d4ff));
+  }
+
+  const phases = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
+  const samplePos = new THREE.Vector3();
+  const invBody = new THREE.Matrix4();
+  const headCenter = new THREE.Vector3(0, CHARACTER_DIMENSIONS.HEAD_CENTER_Y, 0);
+
+  const allClips = [];
+  let skillDieCount = 0;
+  for (const skillId of ALL_SKILL_IDS) {
+    const diceClips = SKILL_MOVE_CLIPS[skillId];
+    assert.ok(Array.isArray(diceClips) && diceClips.length >= 1, `Skill ${skillId} must define >= 1 die clip`);
+    for (const clip of diceClips) {
+      allClips.push(clip);
+      skillDieCount++;
+    }
+  }
+  assert.equal(skillDieCount, 66, `Expected 66 per-die skill clips across 25 skills, got ${skillDieCount}`);
+
+  for (const weaponType of weaponToArch.keys()) {
+    const clashSet = CLASH_CLIPS[weaponType];
+    assert.ok(clashSet, `Missing CLASH_CLIPS for ${weaponType}`);
+    for (const c of Object.values(clashSet)) allClips.push(c);
+
+    const tacSet = TACTICAL_CLIPS_BY_WEAPON[weaponType];
+    assert.ok(tacSet, `Missing TACTICAL_CLIPS_BY_WEAPON for ${weaponType}`);
+    for (const c of Object.values(tacSet)) allClips.push(c);
+  }
+
+  let totalClipSamples = 0;
+  let totalSubMeshChecks = 0;
+  const clipViolations = [];
+
+  for (const clip of allClips) {
+    const rig = rigByWeapon.get(clip.weaponType);
+    assert.ok(rig, `Unknown weaponType ${clip.weaponType} in clip ${clip.id}`);
+
+    for (const ph of phases) {
+      const kin = rig.sampleClipDeterministic(clip, ph);
+      totalClipSamples++;
+
+      // Exact 2-bone length invariant check
+      const rUpper = kin.rightShoulder.distanceTo(kin.rightElbow);
+      const rLower = kin.rightElbow.distanceTo(kin.rightWrist);
+      const lUpper = kin.leftShoulder.distanceTo(kin.leftElbow);
+      const lLower = kin.leftElbow.distanceTo(kin.leftWrist);
+      assert.ok(
+        Math.abs(rUpper - CHARACTER_DIMENSIONS.UPPER_ARM_LEN) < 1e-3 &&
+          Math.abs(rLower - CHARACTER_DIMENSIONS.FOREARM_LEN) < 1e-3 &&
+          Math.abs(lUpper - CHARACTER_DIMENSIONS.UPPER_ARM_LEN) < 1e-3 &&
+          Math.abs(lLower - CHARACTER_DIMENSIONS.FOREARM_LEN) < 1e-3,
+        `${clip.id}@${ph}: 2-bone IK length violation (R=${rUpper.toFixed(3)}/${rLower.toFixed(3)}, L=${lUpper.toFixed(3)}/${lLower.toFixed(3)})`,
+      );
+
+      // Strict radial & head clearance of wrist grips
+      const rep = rig.getClearanceReport();
+      assert.ok(rep.clearsConeStrict, `${clip.id}@${ph}: wrist radial clearance ${rep.primaryRadialDist.toFixed(3)} <= 0.42`);
+      assert.ok(rep.clearsHeadStrict, `${clip.id}@${ph}: wrist too close to head (${rep.distToHead.toFixed(3)}m)`);
+      assert.ok(rep.withinCollisionRadius, `${clip.id}@${ph}: wrist exceeds AGENT_COLLISION_RADIUS`);
+
+      // Strict 3D weapon sub-mesh audit against cone & head
+      rig.root.updateMatrixWorld(true);
+      invBody.copy(rig.bodyPivot.matrixWorld).invert();
+      const mounts = [rig.weaponMount];
+      if (rig.offhandMount) mounts.push(rig.offhandMount);
+
+      for (const m of mounts) {
+        m.traverse((obj) => {
+          if (!obj.isMesh || obj.name.startsWith('vfx_')) return;
+          obj.getWorldPosition(samplePos).applyMatrix4(invBody);
+          totalSubMeshChecks++;
+
+          if (
+            samplePos.y >= CHARACTER_DIMENSIONS.CONE_BASE_Y + 0.04 &&
+            samplePos.y <= CHARACTER_DIMENSIONS.CONE_BASE_Y + CHARACTER_DIMENSIONS.CONE_HEIGHT - 0.02
+          ) {
+            const coneR = getConeRadiusAtY(samplePos.y);
+            const partR = Math.hypot(samplePos.x, samplePos.z);
+            if (partR < coneR - 0.01) {
+              clipViolations.push(
+                `${clip.id}@${ph} part=${obj.name} at y=${samplePos.y.toFixed(2)} r=${partR.toFixed(3)} < coneR=${coneR.toFixed(3)}`,
+              );
+            }
+          }
+          const headDist = samplePos.distanceTo(headCenter);
+          if (headDist < CHARACTER_DIMENSIONS.HEAD_RADIUS - 0.01) {
+            clipViolations.push(
+              `${clip.id}@${ph} part=${obj.name} clips head (dist=${headDist.toFixed(3)} < ${CHARACTER_DIMENSIONS.HEAD_RADIUS})`,
+            );
+          }
+        });
+      }
+    }
+  }
+
+  assert.equal(
+    clipViolations.length,
+    0,
+    `Detected ${clipViolations.length} weapon self-clipping violations across 5x25 skills/clash/tactical clips! First 10:\n  ${clipViolations.slice(0, 10).join('\n  ')}`,
+  );
+  console.log(
+    `[PASS] Test 9: Full 5x25 skills (${skillDieCount} die clips) + clash + tactical clips verified (${allClips.length} clips, ${totalClipSamples} pose samples, ${totalSubMeshChecks} sub-mesh checks, 0 clips, exact 2-bone IK!).`,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// TEST 10: 40-Agent Full 4-Layer Procedural Animation Hot-Loop Performance Benchmark
+// ---------------------------------------------------------------------------
+{
+  const AGENT_COUNT = 40;
+  const WARMUP_FRAMES = 40;
+  const BENCH_FRAMES = 200;
+  const rigs = [];
+  for (let i = 0; i < AGENT_COUNT; i++) {
+    const arch = AGENT_ARCHETYPES[i % AGENT_ARCHETYPES.length];
+    const rig = createCharacterModel(arch, FACTION_PRESETS[i % FACTION_PRESETS.length].colorHex);
+    const skillId = ALL_SKILL_IDS[i % ALL_SKILL_IDS.length];
+    if (i % 3 === 0) {
+      rig.playSkillHit(skillId, null, 0, null);
+      rig.triggerDirectionalHitRecoil(-0.8, 0.4, 'slash', 1.1, 45);
+    } else if (i % 3 === 1) {
+      rig.setBaseStance('move');
+      rig.setMotionTelemetry(5.8, 0, 1.2, 0.8, false, 0.85, 0.6);
+    } else {
+      rig.playClash(i % 2 === 0 ? 'win' : 'lose', (i % 4) + 1);
+    }
+    rigs.push(rig);
+  }
+
+  for (let f = 0; f < WARMUP_FRAMES; f++) {
+    for (let i = 0; i < AGENT_COUNT; i++) rigs[i].update(0.016);
+  }
+
+  const t0 = performance.now();
+  for (let f = 0; f < BENCH_FRAMES; f++) {
+    for (let i = 0; i < AGENT_COUNT; i++) {
+      rigs[i].update(0.016);
+    }
+  }
+  const elapsedMs = performance.now() - t0;
+  const msPerFrame40 = elapsedMs / BENCH_FRAMES;
+
+  assert.ok(
+    msPerFrame40 < 4.0,
+    `40-agent animation hot-loop too slow: ${msPerFrame40.toFixed(3)}ms/frame (budget < 4.0ms)`,
+  );
+  console.log(
+    `[PASS] Test 10: 40-agent 4-layer animation hot-loop benchmark passed (${msPerFrame40.toFixed(3)}ms / frame across ${BENCH_FRAMES} frames = ${(msPerFrame40 * 1000 / AGENT_COUNT).toFixed(1)}µs/agent).`,
+  );
 }
 
 console.log('\nALL MODULAR 3D MODEL VERIFICATIONS PASSED SUCCESSFULLY!');

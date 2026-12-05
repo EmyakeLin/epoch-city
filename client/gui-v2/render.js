@@ -320,6 +320,7 @@
     if (status === 'combat') { bg = COLOR.factionRed; bd = COLOR.inkDark; fg = COLOR.textOnDark; }
     else if (status === 'guard') { bg = COLOR.factionJade; bd = COLOR.inkDark; fg = COLOR.textOnDark; }
     else if (status === 'prepared') { bg = COLOR.factionAmber; bd = COLOR.inkDark; fg = COLOR.inkDark; }
+    else if (status === 'deploy_ready') { bg = COLOR.factionJade; bd = COLOR.inkDark; fg = COLOR.textOnDark; }
     else if (status === 'redeploy') { bg = COLOR.paperTrack; bd = COLOR.textMutedOnLight; fg = COLOR.textSubOnLight; }
     P.drawPlate(ctx, { x: 0, y: 0, w: 22, h: 12, cut: 3, mode: 'tr', fill: bg, stroke: bd, lineWidth: 1 });
     ctx.strokeStyle = fg; ctx.fillStyle = fg; ctx.lineWidth = 1.4;
@@ -329,6 +330,9 @@
       ctx.beginPath(); ctx.moveTo(7.5, 2.4); ctx.lineTo(14.5, 2.4); ctx.lineTo(14.5, 6.8); ctx.lineTo(11, 9.8); ctx.lineTo(7.5, 6.8); ctx.closePath(); ctx.stroke();
     } else if (status === 'prepared') {
       ctx.beginPath(); ctx.moveTo(11, 1.8); ctx.lineTo(12.5, 4.8); ctx.lineTo(15.6, 6); ctx.lineTo(12.5, 7.2); ctx.lineTo(11, 10.2); ctx.lineTo(9.5, 7.2); ctx.lineTo(6.4, 6); ctx.lineTo(9.5, 4.8); ctx.closePath(); ctx.fill();
+    } else if (status === 'deploy_ready') {
+      // Crisp upward deploy arrow signaling ready for manual placement!
+      ctx.beginPath(); ctx.moveTo(11, 9.6); ctx.lineTo(11, 3.2); ctx.moveTo(7.8, 6.0); ctx.lineTo(11, 2.8); ctx.lineTo(14.2, 6.0); ctx.stroke();
     } else if (status === 'redeploy') {
       ctx.beginPath(); ctx.moveTo(11, 2.4); ctx.lineTo(11, 7.8); ctx.moveTo(8.2, 5.6); ctx.lineTo(11, 8.4); ctx.lineTo(13.8, 5.6); ctx.stroke();
     } else {
@@ -478,16 +482,20 @@
     ctx.strokeStyle = COLOR.inkDark;
     ctx.lineWidth = 1;
     ctx.strokeRect(mapR.x, mapR.y, mapR.w, mapR.h);
-    // Arterial cross roads
+    // Arterial 5x5 urban road grid matching 440m x 340m blueprint
     const midX = mapR.x + mapR.w * 0.5;
     const midY = mapR.y + mapR.h * 0.5;
     ctx.fillStyle = '#CEC8BA';
-    ctx.fillRect(mapR.x + 1, midY - 4, mapR.w - 2, 8);
-    ctx.fillRect(midX - 4, mapR.y + 1, 8, mapR.h - 2);
-    ctx.fillRect(mapR.x + 1, mapR.y + mapR.h * 0.25 - 2, mapR.w - 2, 4);
-    ctx.fillRect(mapR.x + 1, mapR.y + mapR.h * 0.75 - 2, mapR.w - 2, 4);
-    ctx.fillRect(mapR.x + mapR.w * 0.24 - 2, mapR.y + 1, 4, mapR.h - 2);
-    ctx.fillRect(mapR.x + mapR.w * 0.76 - 2, mapR.y + 1, 4, mapR.h - 2);
+    ctx.fillRect(mapR.x + 1, midY - 3, mapR.w - 2, 6);
+    ctx.fillRect(midX - 3, mapR.y + 1, 6, mapR.h - 2);
+    for (const wz of [-118, -58, 58, 118]) {
+      const py = ns.LAYOUT.worldToMinimap(0, wz, mapR).y;
+      ctx.fillRect(mapR.x + 1, py - 1.5, mapR.w - 2, 3);
+    }
+    for (const wx of [-146, -68, 68, 146]) {
+      const px = ns.LAYOUT.worldToMinimap(wx, 0, mapR).x;
+      ctx.fillRect(px - 1.5, mapR.y + 1, 3, mapR.h - 2);
+    }
 
     // 12 Physical Buildings on Minimap
     const ownerColor = {
@@ -604,8 +612,8 @@
       fill: hHov ? COLOR.factionBlue : COLOR.inkDark, stroke: COLOR.inkDark, lineWidth: 2,
       shadowOffset: 2, shadowColor: 'rgba(18,21,27,0.24)',
     });
-    P.drawText(ctx, '干', hr.x + hr.w * 0.5, hr.y + 22, hr.w, P.font(800, 11, 'sans'), COLOR.textOnDark, 'center', 'middle');
-    P.drawText(ctx, '员', hr.x + hr.w * 0.5, hr.y + 38, hr.w, P.font(800, 11, 'sans'), COLOR.textOnDark, 'center', 'middle');
+    P.drawText(ctx, '代', hr.x + hr.w * 0.5, hr.y + 22, hr.w, P.font(800, 11, 'sans'), COLOR.textOnDark, 'center', 'middle');
+    P.drawText(ctx, '理', hr.x + hr.w * 0.5, hr.y + 38, hr.w, P.font(800, 11, 'sans'), COLOR.textOnDark, 'center', 'middle');
     P.drawText(ctx, state.rosterOpen ? '‹' : '›', hr.x + hr.w * 0.5, hr.y + 57, hr.w, P.font(800, 13, 'mono'), COLOR.factionAmber, 'center', 'middle');
 
     if (state.rosterSlideVisual <= 0.04) return;
@@ -656,21 +664,35 @@
 
     const isHovered = state.hoveredHitId === `roster:${ag.id}`;
     const isSelected = state.selectedAgentId === ag.id;
-    const isMoveSelected = Boolean(state.activeOperation) && state.selectedOutOfCombatIds.indexOf(ag.id) >= 0;
+    const isDeployingThis = state.activeOperation === 'deploy' && state.deployingAgentId === ag.id;
+    const isMoveSelected = Boolean(state.activeOperation) && state.activeOperation !== 'deploy' && state.selectedOutOfCombatIds.indexOf(ag.id) >= 0;
     const offField = !ag.onField;
+    const deployReady = offField && Boolean(ag.redeployReady || (ag.redeployRemain || 0) <= 0.05);
+    const pulse = deployReady ? (0.55 + 0.45 * Math.sin((state.animClock || 0) * 5.2)) : 0;
 
     let stripeCol = COLOR.factionBlue;
     let fillCol = isHovered ? COLOR.paperHover : COLOR.paperLight;
     let strokeCol = isSelected || isMoveSelected ? COLOR.factionBlue : COLOR.inkDark;
-    if (offField) { stripeCol = COLOR.textMutedOnLight; fillCol = '#E4DFD4'; strokeCol = COLOR.textSubOnLight; }
-    else if (ag.status === 'combat') { stripeCol = COLOR.factionRed; }
+    if (isDeployingThis) {
+      stripeCol = COLOR.factionJade;
+      fillCol = '#E4F7F0';
+      strokeCol = COLOR.factionJade;
+    } else if (deployReady) {
+      stripeCol = COLOR.factionJade;
+      fillCol = isHovered ? '#E4F7F0' : '#EDF8F4';
+      strokeCol = COLOR.factionJade;
+    } else if (offField) {
+      stripeCol = COLOR.textMutedOnLight;
+      fillCol = '#E4DFD4';
+      strokeCol = COLOR.textSubOnLight;
+    } else if (ag.status === 'combat') { stripeCol = COLOR.factionRed; }
     else if (ag.status === 'guard') { stripeCol = COLOR.factionJade; }
     else if (ag.status === 'prepared') { stripeCol = COLOR.factionAmber; }
 
-    ctx.globalAlpha = offField ? 0.78 : 1.0;
+    ctx.globalAlpha = offField && !deployReady ? 0.78 : 1.0;
     P.drawPlate(ctx, {
       x: 0, y: 0, w: 212, h: 50, cut: 5, mode: 'tr',
-      fill: fillCol, stroke: strokeCol, lineWidth: isSelected || isMoveSelected ? 2 : 1.2, dashed: offField,
+      fill: fillCol, stroke: strokeCol, lineWidth: isSelected || isMoveSelected || isDeployingThis ? 2.2 : (deployReady ? 1.4 + pulse * 0.8 : 1.2), dashed: offField && !deployReady,
     });
     ctx.fillStyle = stripeCol;
     ctx.fillRect(1, 1, 3, 48);
@@ -680,9 +702,9 @@
     ctx.fillRect(6, 4, 12, 12);
     drawAgentEmblem(ctx, ag.emblem, 6, 4, 12, COLOR.paperLight, stripeCol);
 
-    P.drawText(ctx, ag.name, 22, 10.5, 92, P.font(800, 10.5, 'sans'), offField ? COLOR.textSubOnLight : COLOR.textOnLight, 'left', 'middle');
+    P.drawText(ctx, ag.name, 22, 10.5, 92, P.font(800, 10.5, 'sans'), offField && !deployReady ? COLOR.textSubOnLight : COLOR.textOnLight, 'left', 'middle');
     P.drawText(ctx, ag.weapon, 179, 10.5, 62, P.font(600, 8.8, 'sans'), COLOR.textSubOnLight, 'right', 'middle');
-    drawCombatStatusBadge(ctx, ag.status, 184, 4);
+    drawCombatStatusBadge(ctx, deployReady ? 'deploy_ready' : ag.status, 184, 4);
     P.drawLine(ctx, 6, 18.5, 206, 18.5, COLOR.lineMid, 0.7);
 
     // Row 2 (y=19..32): HP & Balance/Redeploy bars (x=6..84) | Pure Energy + Ammo (x=90..158) | 3-Tier Readiness (x=164..206)
@@ -774,33 +796,36 @@
       const cdMax = opInfo ? Math.max(1, opInfo.maxCooldownMs || 1) : 1;
       const cdRatio = cdMs > 0 ? Math.min(1, cdMs / cdMax) : 0;
       const cardLv = opInfo && opInfo.level ? opInfo.level : 1;
+      const liftY = (state.opCardLift && state.opCardLift[i]) || 0;
+      const ry = r.y - liftY;
       P.drawPlate(ctx, {
-        x: r.x, y: r.y, w: r.w, h: r.h, cut: 8, mode: 'tr-bl',
+        x: r.x, y: ry, w: r.w, h: r.h, cut: 8, mode: 'tr-bl',
         fill: active ? COLOR.inkDark : (hov ? COLOR.paperHover : COLOR.paperMid),
-        stroke: active ? card.accent : COLOR.inkDark, lineWidth: active ? 2.5 : 1.5,
+        stroke: active ? card.accent : (hov ? card.accent : COLOR.inkDark), lineWidth: active ? 2.5 : (hov ? 2 : 1.5),
+        shadowOffset: active || hov ? 4 : 1.5, shadowColor: active ? 'rgba(20,99,243,0.34)' : 'rgba(18,21,27,0.22)',
       });
       ctx.fillStyle = card.accent;
-      ctx.fillRect(r.x + 2, r.y + 2, r.w - 10, 5);
-      P.drawKeycap(ctx, r.x + 7, r.y + 12, 20, card.hotkey, active, card.accent);
+      ctx.fillRect(r.x + 2, ry + 2, r.w - 10, 5);
+      P.drawKeycap(ctx, r.x + 7, ry + 12, 20, card.hotkey, active, card.accent);
       if (cardLv > 1) {
-        P.drawText(ctx, `Lv.${cardLv}`, r.x + r.w - 8, r.y + 22, 34, P.font(800, 9.5, 'mono'), active ? COLOR.factionAmber : card.accent, 'right', 'middle');
+        P.drawText(ctx, `Lv.${cardLv}`, r.x + r.w - 8, ry + 22, 34, P.font(800, 9.5, 'mono'), active ? COLOR.factionAmber : card.accent, 'right', 'middle');
       }
 
-      const box = 46, ix = r.x + (r.w - box) * 0.5, iy = r.y + 42;
+      const box = 46, ix = r.x + (r.w - box) * 0.5, iy = ry + 42;
       P.drawPlate(ctx, {
         x: ix, y: iy, w: box, h: box, cut: 6, mode: 'tr',
         fill: active ? COLOR.inkCharcoal : COLOR.paperLight, stroke: active ? card.accent : COLOR.inkDark, lineWidth: 1.5,
       });
       P.drawIcon(ctx, card.id, ix + box * 0.5, iy + box * 0.5, 22, active ? COLOR.textOnDark : card.accent);
 
-      P.drawText(ctx, card.name, r.x + r.w * 0.5, r.y + 112, r.w - 8, P.font(800, 14, 'sans'), active ? COLOR.textOnDark : COLOR.textOnLight, 'center', 'middle');
+      P.drawText(ctx, card.name, r.x + r.w * 0.5, ry + 112, r.w - 8, P.font(800, 14, 'sans'), active ? COLOR.textOnDark : COLOR.textOnLight, 'center', 'middle');
 
       if (cdRatio > 0) {
         ctx.save();
         ctx.fillStyle = 'rgba(18, 21, 27, 0.42)';
         const sh = Math.round((r.h - 10) * cdRatio);
-        ctx.fillRect(r.x + 2, r.y + r.h - 2 - sh, r.w - 4, sh);
-        P.drawText(ctx, `${(cdMs / 1000).toFixed(1)}s`, r.x + r.w * 0.5, r.y + 134, r.w - 12, P.font(800, 11, 'mono'), COLOR.factionAmber, 'center', 'middle');
+        ctx.fillRect(r.x + 2, ry + r.h - 2 - sh, r.w - 4, sh);
+        P.drawText(ctx, `${(cdMs / 1000).toFixed(1)}s`, r.x + r.w * 0.5, ry + 134, r.w - 12, P.font(800, 11, 'mono'), COLOR.factionAmber, 'center', 'middle');
         ctx.restore();
       }
     }
@@ -1000,64 +1025,59 @@
     const ov = layout.opOverlay;
     if (!ov || ov.kind !== 'opFlow') return;
 
+    const animT = Math.max(0.05, Math.min(1, state.opBannerAnimT || 1));
+    const slideY = (1 - animT) * -10;
     const b = ov.bannerRect;
     const card = ov.opCard;
     const accent = card.id === 'retreat' ? COLOR.factionRed : card.accent;
+
+    ctx.save();
+    ctx.globalAlpha = animT;
+    ctx.translate(0, slideY);
     P.drawPlate(ctx, { x: b.x, y: b.y, w: b.w, h: b.h, cut: 8, mode: 'tr-bl', fill: COLOR.inkDark, stroke: accent, lineWidth: 2, shadowOffset: 3 });
     ctx.fillStyle = accent;
     ctx.fillRect(b.x + 6, b.y + 8, 4, b.h - 16);
 
     const cnt = state.selectedOutOfCombatIds.length;
+    const rText = (Number(state.radialRadiusMeters) || 3.6).toFixed(1);
     let msg = '';
-    if (state.moveStep === 1) {
-      msg = `${card.name}  R${state.radialRadiusMeters}m  ${cnt}人`;
+    if (card.id === 'deploy') {
+      const depAg = state.agents.find((a) => a.id === state.deployingAgentId);
+      msg = `部署 · ${depAg ? depAg.name : '代理人'} · 点击地图落点`;
+    } else if (state.moveStep === 1) {
+      msg = card.id === 'guard'
+        ? `${card.name}  R${rText}m  ${cnt}人 · 单击原地 / 拖至防点`
+        : `${card.name}  R${rText}m  ${cnt}人`;
     } else if (card.id === 'move') {
-      msg = `${card.name}  ${cnt}人 · 选择目标`;
+      msg = `${card.name}  ${cnt}人 · 点击落点`;
     } else if (card.id === 'guard') {
-      msg = `${card.name}  ${cnt}人 · 朝向 ${Math.round(state.guardPreviewFacingDeg)}°`;
+      msg = `${card.name}  ${cnt}人 · 点击防御点`;
     }
-    P.drawText(ctx, msg, b.x + 18, b.y + b.h * 0.5 + 0.5, b.w - 102, P.font(800, 12, 'sans'), COLOR.textOnDark, 'left', 'middle');
+    const rightReserved = ov.confirmRect ? 174 : 92;
+    P.drawText(ctx, msg, b.x + 18, b.y + b.h * 0.5 + 0.5, b.w - rightReserved, P.font(800, 11.5, 'sans'), COLOR.textOnDark, 'left', 'middle');
+
+    if (ov.confirmRect) {
+      const cf = ov.confirmRect;
+      const cfHov = state.hoveredHitId === 'opConfirm';
+      P.drawPlate(ctx, { x: cf.x, y: cf.y, w: cf.w, h: cf.h, cut: 4, mode: 'tr', fill: cfHov ? COLOR.factionAmber : COLOR.factionJade });
+      P.drawText(ctx, '确认', cf.x + cf.w * 0.5, cf.y + cf.h * 0.5 + 0.5, cf.w - 6, P.font(800, 11, 'sans'), cfHov ? COLOR.inkDark : COLOR.textOnDark, 'center', 'middle');
+    }
 
     const c = ov.cancelRect;
     P.drawPlate(ctx, { x: c.x, y: c.y, w: c.w, h: c.h, cut: 4, mode: 'tr', fill: COLOR.factionRed });
     P.drawText(ctx, '取消', c.x + c.w * 0.5, c.y + c.h * 0.5 + 0.5, c.w - 6, P.font(700, 11, 'sans'), COLOR.textOnDark, 'center', 'middle');
+    ctx.restore();
 
-    // Step 1 radial ring in standalone preview (in liveMode, WorldRenderer renders the true 3D ground ring!)
-    if (state.moveStep === 1 && !state.liveMode) {
+    // Step 1 radial ring in standalone preview (in liveMode, TacticalFXEngine renders the true 3D ground aura!)
+    if (card.id !== 'deploy' && state.moveStep === 1 && !state.liveMode) {
       const px = state.pointerX, py = state.pointerY, rad = state.radialRadiusVisualPx;
       ctx.save();
       ctx.beginPath(); ctx.arc(px, py, rad, 0, Math.PI * 2);
       ctx.globalAlpha = 0.16; ctx.fillStyle = accent; ctx.fill();
-      ctx.globalAlpha = 1; ctx.strokeStyle = accent; ctx.lineWidth = 2.4; ctx.setLineDash([8, 5]); ctx.stroke();
+      ctx.globalAlpha = 1; ctx.strokeStyle = accent; ctx.lineWidth = 2.2; ctx.setLineDash([8, 5]); ctx.stroke();
       ctx.setLineDash([]);
       P.drawPlate(ctx, { x: px - 64, y: py - rad - 26, w: 128, h: 20, cut: 4, mode: 'tr', fill: COLOR.inkDark, stroke: accent, lineWidth: 1.2 });
-      P.drawText(ctx, `${card.name} R${state.radialRadiusMeters}m · ${cnt}人`, px, py - rad - 15.5, 120, P.font(800, 10, 'mono'), COLOR.factionAmber, 'center', 'middle');
-      ctx.restore();
-    }
-
-    // Step 2 directional Guard aiming sector (BOTH standalone AND liveMode!)
-    if (card.id === 'guard' && state.moveStep === 2) {
-      const anchor = state.guardAnchorScreen || { x: layout.viewW * 0.5, y: layout.viewH * 0.5 };
-      const deg = state.guardPreviewFacingDeg * (Math.PI / 180);
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(anchor.x, anchor.y);
-      ctx.arc(anchor.x, anchor.y, 76, deg - 0.52, deg + 0.52);
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(0, 163, 114, 0.24)';
-      ctx.fill();
-      ctx.strokeStyle = COLOR.factionJade;
-      ctx.lineWidth = 2.4;
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(anchor.x, anchor.y, 8, 0, Math.PI * 2);
-      ctx.fillStyle = COLOR.inkDark;
-      ctx.fill();
-      ctx.strokeStyle = COLOR.factionJade;
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      P.drawPlate(ctx, { x: anchor.x - 42, y: anchor.y - 96, w: 84, h: 20, cut: 4, mode: 'tr', fill: COLOR.inkDark, stroke: COLOR.factionJade, lineWidth: 1.2 });
-      P.drawText(ctx, `守御 ${Math.round(state.guardPreviewFacingDeg)}°`, anchor.x, anchor.y - 85.5, 76, P.font(800, 10.5, 'mono'), COLOR.factionJade, 'center', 'middle');
+      P.drawText(ctx, `${card.name} R${rText}m · ${cnt}人`, px, py - rad - 15.5, 120, P.font(800, 10, 'mono'), COLOR.factionAmber, 'center', 'middle');
       ctx.restore();
     }
 
@@ -1079,8 +1099,18 @@
   function drawModalOverlay(ctx, layout, state) {
     const ov = layout.overlayLayout;
     if (!ov) return;
+    const t = Math.max(0.05, Math.min(1, state.overlayAnimT || 1));
+    ctx.save();
+    ctx.globalAlpha = t;
     ctx.fillStyle = COLOR.scrim;
     ctx.fillRect(0, 0, layout.viewW, layout.viewH);
+    const pr = ov.panelRect;
+    const cx = pr.x + pr.w * 0.5;
+    const cy = pr.y + pr.h * 0.5;
+    const sc = 0.94 + 0.06 * t;
+    ctx.translate(cx, cy);
+    ctx.scale(sc, sc);
+    ctx.translate(-cx, -cy);
 
     if (ov.kind === 'tacticEditor') {
       const r = ov.panelRect;
@@ -1148,6 +1178,7 @@
         P.drawText(ctx, btnLabel, br.x + br.w * 0.5, br.y + br.h * 0.5 + 0.5, br.w - 8, P.font(800, 11, 'sans'), canBuy ? COLOR.textOnDark : COLOR.textMutedOnLight, 'center', 'middle');
       }
     }
+    ctx.restore();
   }
 
   function drawVictoryOverlay(ctx, layout, state) {
@@ -1175,7 +1206,7 @@
       ctx.fillRect(r.x + 26, ry + 3, 4, 19);
       P.drawText(ctx, f.name, r.x + 38, ry + 13, 120, P.font(800, 11.5, 'sans'), COLOR.inkDark, 'left', 'middle');
       P.drawText(ctx, `积分 ${Math.floor(f.score || 0)}/${m.targetScore || 1000}`, r.x + 165, ry + 13, 120, P.font(700, 11, 'mono'), COLOR.inkDark, 'left', 'middle');
-      P.drawText(ctx, `楼栋 ${f.buildings} · 干员 ${f.activeAgents}`, r.x + r.w - 34, ry + 13, 150, P.font(700, 11, 'mono'), COLOR.textSubOnLight, 'right', 'middle');
+      P.drawText(ctx, `楼栋 ${f.buildings} · 代理人 ${f.activeAgents}`, r.x + r.w - 34, ry + 13, 150, P.font(700, 11, 'mono'), COLOR.textSubOnLight, 'right', 'middle');
     }
 
     const rc = vo.rematchCityRect;
@@ -1186,6 +1217,10 @@
   function drawCommandPopover(ctx, layout, state) {
     const cp = layout.commandPopover;
     if (!cp) return;
+    const t = Math.max(0.05, Math.min(1, state.popoverAnimT || 1));
+    ctx.save();
+    ctx.globalAlpha = t;
+    ctx.translate(0, (1 - t) * -8);
     const r = cp.rect;
     const myFac = state.factions.find((f) => f.id === state.myFactionId) || state.factions[0];
     P.drawPlate(ctx, { x: r.x, y: r.y, w: r.w, h: r.h, cut: 9, mode: 'tr-bl', fill: COLOR.inkDark, stroke: myFac.color, lineWidth: 2, shadowOffset: 4 });
@@ -1197,6 +1232,7 @@
     if (!state.liveMode) {
       P.drawText(ctx, `楼栋 ${myFac.buildings} · 编组 ${myFac.activeAgents}/20`, r.x + 12, r.y + 46, r.w - 24, P.font(700, 11, 'mono'), COLOR.textSubOnDark, 'left', 'middle');
       P.drawText(ctx, `资金 ${Math.floor(myFac.funds)} · 纯能 ${Math.floor(myFac.pureEnergy)}`, r.x + 12, r.y + 70, r.w - 24, P.font(700, 11, 'mono'), COLOR.factionAmber, 'left', 'middle');
+      ctx.restore();
       return;
     }
 
@@ -1221,6 +1257,7 @@
     }
     P.drawPlate(ctx, { x: cp.inviteRect.x, y: cp.inviteRect.y, w: cp.inviteRect.w, h: cp.inviteRect.h, cut: 4, mode: 'tr', fill: state.hoveredHitId === 'matchInvite' ? COLOR.factionAmber : COLOR.factionBlue });
     P.drawText(ctx, '复制联机链接', cp.inviteRect.x + cp.inviteRect.w * 0.5, cp.inviteRect.y + 11.5, cp.inviteRect.w - 10, P.font(800, 10.5, 'sans'), state.hoveredHitId === 'matchInvite' ? COLOR.inkDark : COLOR.textOnDark, 'center', 'middle');
+    ctx.restore();
   }
 
   function drawToast(ctx, layout, state) {

@@ -51,9 +51,9 @@
   };
 
   function worldToMinimap(wx, wz, mapRect) {
-    // City bounds: x in [-86, 86], z in [-66, 66]
-    const u = (wx + 86) / 172;
-    const v = (wz + 66) / 132;
+    // 440m x 340m miniature city bounds: x in [-220, 220], z in [-170, 170]
+    const u = (wx + 220) / 440;
+    const v = (wz + 170) / 340;
     return {
       x: mapRect.x + Math.max(0, Math.min(1, u)) * mapRect.w,
       y: mapRect.y + Math.max(0, Math.min(1, v)) * mapRect.h,
@@ -64,8 +64,8 @@
     const u = Math.max(0, Math.min(1, (mx - mapRect.x) / Math.max(1, mapRect.w)));
     const v = Math.max(0, Math.min(1, (my - mapRect.y) / Math.max(1, mapRect.h)));
     return {
-      x: Math.round((u * 172 - 86) * 10) / 10,
-      z: Math.round((v * 132 - 66) * 10) / 10,
+      x: Math.round((u * 440 - 220) * 10) / 10,
+      z: Math.round((v * 340 - 170) * 10) / 10,
     };
   }
 
@@ -107,8 +107,8 @@
       const br = {
         x: Math.round(p1.x),
         y: Math.round(p1.y),
-        w: Math.max(12, Math.round(p2.x - p1.x)),
-        h: Math.max(10, Math.round(p2.y - p1.y)),
+        w: Math.max(9, Math.round(p2.x - p1.x)),
+        h: Math.max(8, Math.round(p2.y - p1.y)),
       };
       minimapBuildings.push({ building: b, rect: br });
       addHit(`mapBld:${b.id}`, br, { kind: 'mapBuilding', building: b, z: 11 });
@@ -126,23 +126,23 @@
       addHit('enterBuildingFacility', minimapActionRect, { kind: 'enterBuildingFacility', building: selBld, z: 12 });
     }
 
-    // Multi-Floor Cutaway Ladder docked flush to left edge of Minimap (全 / N..1F)
-    const floorCount = selBld ? Math.max(1, Math.min(6, selBld.floors || 3)) : 3;
+    // Multi-Floor Cutaway Ladder docked flush to left edge of Minimap (全 / N..1F up to 10F!)
+    const floorCount = selBld ? Math.max(1, Math.min(10, selBld.floors || 3)) : 3;
     const floorBarRect = { x: minimapRect.x - RIGID.FLOOR_BAR_W - 4, y: topY, w: RIGID.FLOOR_BAR_W, h: RIGID.MINIMAP_H };
     const floorBtns = [];
     const totalFloorBtns = floorCount + 1; // top button = '全' (-1), then floorCount-1 down to 0
-    const fGap = 3;
-    const fBtnH = Math.floor((floorBarRect.h - 24 - fGap * (totalFloorBtns - 1)) / totalFloorBtns);
-    const allRect = { x: floorBarRect.x + 3, y: floorBarRect.y + 20, w: floorBarRect.w - 6, h: Math.max(16, fBtnH) };
+    const fGap = totalFloorBtns > 7 ? 2 : 3;
+    const fBtnH = Math.max(11, Math.floor((floorBarRect.h - 22 - fGap * (totalFloorBtns - 1)) / totalFloorBtns));
+    const allRect = { x: floorBarRect.x + 3, y: floorBarRect.y + 18, w: floorBarRect.w - 6, h: fBtnH };
     floorBtns.push({ floorIndex: -1, label: '全', rect: allRect });
     addHit('floor:-1', allRect, { kind: 'selectFloor', floorIndex: -1, z: 11 });
     for (let k = 0; k < floorCount; k += 1) {
       const fIdx = floorCount - 1 - k;
       const fr = {
         x: floorBarRect.x + 3,
-        y: allRect.y + (k + 1) * (Math.max(16, fBtnH) + fGap),
+        y: allRect.y + (k + 1) * (fBtnH + fGap),
         w: floorBarRect.w - 6,
-        h: Math.max(16, fBtnH),
+        h: fBtnH,
       };
       floorBtns.push({ floorIndex: fIdx, label: `${fIdx + 1}F`, rect: fr });
       addHit(`floor:${fIdx}`, fr, { kind: 'selectFloor', floorIndex: fIdx, z: 11 });
@@ -368,16 +368,24 @@
       victoryOverlay = { panelRect, rematchCityRect };
     }
 
-    // 6. UNIFIED OPERATIONS CONTEXTUAL OVERLAY (ALL 4 Cards share Click-Card -> Radial Select!)
+    // 6. UNIFIED OPERATIONS / MANUAL DEPLOY CONTEXTUAL OVERLAY
     let opOverlay = null;
     if (!state.activeOverlay && state.activeOperation) {
-      const opCard = OPERATION_CARDS.find((c) => c.id === state.activeOperation) || OPERATION_CARDS[0];
+      const isDeploy = state.activeOperation === 'deploy';
+      const opCard = isDeploy
+        ? { id: 'deploy', name: '部署', accent: ns.TOKENS.COLOR.factionJade }
+        : (OPERATION_CARDS.find((c) => c.id === state.activeOperation) || OPERATION_CARDS[0]);
       const barW = Math.min(580, viewW - 60);
       const barX = Math.round((viewW - barW) * 0.5);
       const barY = stageTop;
       const bannerRect = { x: barX, y: barY, w: barW, h: 40 };
       const cancelRect = { x: barX + barW - 72, y: barY + 8, w: 62, h: 24 };
       addHit('opCancel', cancelRect, { kind: 'opCancel', z: 16 });
+      let confirmRect = null;
+      if (!isDeploy && state.moveStep === 1 && Array.isArray(state.selectedOutOfCombatIds) && state.selectedOutOfCombatIds.length > 0) {
+        confirmRect = { x: cancelRect.x - 86, y: barY + 8, w: 78, h: 24 };
+        addHit('opConfirm', confirmRect, { kind: 'opConfirm', z: 16 });
+      }
       const targetChips = [];
       if (state.activeOperation === 'move' && state.moveStep === 2 && !state.liveMode) {
         const chipW = 148, chipH = 42, cols = 3;
@@ -391,7 +399,7 @@
           addHit(`moveTarget:${NON_COMBAT_TARGETS[i].id}`, tr, { kind: 'moveTarget', target: NON_COMBAT_TARGETS[i], z: 16 });
         }
       }
-      opOverlay = { kind: 'opFlow', opId: state.activeOperation, opCard, bannerRect, cancelRect, targetChips };
+      opOverlay = { kind: 'opFlow', opId: state.activeOperation, opCard, bannerRect, cancelRect, confirmRect, targetChips };
     }
 
     // 7. COMPACT MULTIPLAYER COMMAND & ROOM POPOVER (ONLY when clicking My Command Telemetry in liveMode!)

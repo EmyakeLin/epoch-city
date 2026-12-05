@@ -131,7 +131,7 @@ test('多人联机（f1/f2/f3 动态接入）、冻结协议字段、越权拦�
     const w2 = await c2.waitFor((m) => m.type === 'welcome');
     assert.equal(w2.factionId, 'f2');
 
-    // 第 3 位真实玩家连入同一房间，自动认领 f3 并动态部署 5 名干员进同一 3D 城市
+    // 第 3 位真实玩家连入同一房间，自动认领 f3 并动态部署 5 名代理人进同一 3D 城市
     c3 = await connectWs(`${wsBase}?room=main&name=Charlie`);
     const w3 = await c3.waitFor((m) => m.type === 'welcome');
     assert.equal(w3.factionId, 'f3');
@@ -142,7 +142,7 @@ test('多人联机（f1/f2/f3 动态接入）、冻结协议字段、越权拦�
     // 校验完整冻结 snapshot schema
     assert.equal(snap.roomId, 'main');
     assert.equal(snap.players.length, 3);
-    assert.equal(snap.buildings.length, 12);
+    assert.equal(snap.buildings.length, 24);
     for (const b of snap.buildings) {
       assert.ok(b.id && b.name && b.zone);
       assert.equal(typeof b.floors, 'number');
@@ -169,7 +169,7 @@ test('多人联机（f1/f2/f3 动态接入）、冻结协议字段、越权拦�
     assert.equal(sample.hand.length, 2);
     assert.equal(sample.nextSkill.slot, 'next');
 
-    // 严防越权：c1(f1) 试图操控 f2 干员或伪造 factionId 必须被拦截
+    // 严防越权：c1(f1) 试图操控 f2 代理人或伪造 factionId 必须被拦截
     const f2Agent = snap.agents.find((a) => a.factionId === 'f2');
     c1.drain();
     c1.send({ type: 'useSlot', agentId: f2Agent.id, slot: 0 });
@@ -189,7 +189,7 @@ test('多人联机（f1/f2/f3 动态接入）、冻结协议字段、越权拦�
     const f3Info = afterLeave.snapshot.factions.find((f) => f.id === 'f3');
     assert.equal(f3Info.isAi, true);
 
-    // 测试 Operations Cards: 切到 city 模式让 f1 干员处于非交战状态再测试 行动/战备/守御/撤退
+    // 测试 Operations Cards: 切到 city 模式让 f1 代理人处于非交战状态再测试 行动/战备/守御/撤退
     c1.send({ type: 'triggerSkirmish', mode: 'city' });
     const cityState = await c1.waitFor(
       (m) => m.type === 'state' && m.snapshot.agents.length === 10 && m.snapshot.agents.every((a) => !a.inCombat),
@@ -359,7 +359,7 @@ test('12–18 分钟赛局节奏、三阶段升级、无过早团灭 Bug、8 栋
   assert.equal(training.facilityKind, 'training');
   assert.ok(Array.isArray(workshop.presentFactions));
 
-  // 关闭 AI 并令 f1 全部 5 名干员同时计划撤退：绝不可触发过早团灭胜利！
+  // 关闭 AI 并令 f1 全部 5 名代理人同时计划撤退：绝不可触发过早团灭胜利！
   sim.setFactionAi('f1', false);
   sim.setFactionAi('f2', false);
   const f1Ids = snap0.agents.filter((a) => a.factionId === 'f1').map((a) => a.id);
@@ -422,10 +422,10 @@ test('12–18 分钟赛局节奏、三阶段升级、无过早团灭 Bug、8 栋
       target: captureTargets[idx],
     });
   }
-  // 推进足够时间让 5 名干员各自抵达并完成占领（~35s）
+  // 推进足够时间让 5 名代理人各自抵达并完成占领（~35s）
   let sawDominanceCountdown = false;
   let domWon = false;
-  for (let i = 0; i < 2600; i++) {
+  for (let i = 0; i < 3600; i++) {
     domSim.step(50);
     const ms = domSim.getSnapshot().matchState;
     if (ms.dominanceFactionId === 'f1' && ms.dominanceRemainSec !== null && ms.dominanceRemainSec > 0) {
@@ -450,7 +450,7 @@ test('12–18 分钟赛局节奏、三阶段升级、无过早团灭 Bug、8 栋
   assert.equal(freshSnap.factions.find((f) => f.id === 'f1').score, 0);
 });
 
-test('四大设施交互、随机轮换货架与刷新、全部 6 枚光点芯片真实改写 VM 技能、扩编至 8+ 干员', () => {
+test('四大设施交互、随机轮换货架与刷新、全部 6 枚光点芯片真实改写 VM 技能、扩编至 8+ 代理人', () => {
   const sim = createWorldSim({ roomId: 'fac_check', seed: 5150, mode: 'city' });
   sim.setFactionAi('f1', false);
   sim.setFactionAi('f2', false);
@@ -482,14 +482,14 @@ test('四大设施交互、随机轮换货架与刷新、全部 6 枚光点芯�
   f1 = snap.factions.find((f) => f.id === 'f1');
   assert.equal(f1.facilityOffers.blackmarket[0].discountTag, '远程调拨 +25%');
 
-  // 1. 黑市：购买纯能 + 违禁超频 + 雇佣干员扩编（突破 5 人直达 8+ 人）
+  // 1. 黑市：购买纯能 + 违禁超频 + 雇佣代理人扩编（突破 5 人直达 8+ 人）
   assert.equal(sim.useFacility('f1', 'blackmarket', 'buy_energy').ok, true);
   assert.equal(sim.useFacility('f1', 'blackmarket', 'contraband_stim').ok, true);
   const recruitOffers = f1.facilityOffers.blackmarket.filter((o) => o.effect === 'recruit');
   assert.ok(recruitOffers.length >= 2);
   assert.equal(sim.useFacility('f1', 'blackmarket', recruitOffers[0].id).ok, true);
   assert.equal(sim.useFacility('f1', 'blackmarket', recruitOffers[1].id).ok, true);
-  // 训练场再招 2 名新兵 -> 总计 5 + 2 + 2 = 9 名干员 (> 8)
+  // 训练场再招 2 名新兵 -> 总计 5 + 2 + 2 = 9 名代理人 (> 8)
   assert.equal(sim.useFacility('f1', 'training', 'recruit_trainee').ok, true);
   assert.equal(sim.useFacility('f1', 'training', 'recruit_trainee').ok, true);
 
@@ -519,7 +519,7 @@ test('四大设施交互、随机轮换货架与刷新、全部 6 枚光点芯�
   assert.equal(f1.opCards[opKey].level, 2);
   assert.ok(f1.opCards[opKey].maxCooldownMs < cdBefore);
 
-  // 4. 工坊：弹药整备 + 复合装甲 + 刷新货架 + 安装全部 6 种光点芯片并验证单干员 2 枚上限
+  // 4. 工坊：弹药整备 + 复合装甲 + 刷新货架 + 安装全部 6 种光点芯片并验证单代理人 2 枚上限
   assert.equal(sim.useFacility('f1', 'workshop', 'resupply_ammo').ok, true);
   const armorTarget = snap.agents.find((a) => a.factionId === 'f1');
   const hpBeforeArmor = armorTarget.maxHp;
@@ -554,7 +554,7 @@ test('四大设施交互、随机轮换货架与刷新、全部 6 枚光点芯�
   }
   assert.equal(installedChipIds.size, 6, `Expected all 6 Light-Point Chips installed, got ${[...installedChipIds].join(',')}`);
 
-  // 校验单干员最多装配 2 枚光点芯片（第 3 枚被拒绝）
+  // 校验单代理人最多装配 2 枚光点芯片（第 3 枚被拒绝）
   const fullChipAgent = sim.getSnapshot().agents.find((a) => a.factionId === 'f1' && a.chips.length === 2);
   assert.ok(fullChipAgent);
   const anyChipOffer = sim.getSnapshot().factions.find((f) => f.id === 'f1').facilityOffers.workshop.find((o) => o.effect === 'chip' && o.stock > 0);
@@ -563,7 +563,7 @@ test('四大设施交互、随机轮换货架与刷新、全部 6 枚光点芯�
     assert.equal(thirdRes.ok, false);
   }
 
-  // 在 5v5 实战中运行装备光点芯片的干员，验证 VM 字节码无任何运行时错误并产生真实拼点/命中
+  // 在 5v5 实战中运行装备光点芯片的代理人，验证 VM 字节码无任何运行时错误并产生真实拼点/命中
   const combatSim = createWorldSim({ roomId: 'chip_combat', seed: 99, mode: '5v5' });
   const cSnap = combatSim.getSnapshot();
   const cF1Agents = cSnap.agents.filter((a) => a.factionId === 'f1');
@@ -604,7 +604,7 @@ test('昼夜战术法则、黑市夜幕 -25% 折扣、自动回收掉落与训�
   assert.equal(nightBmOffer.discountTag, '夜幕黑市 -25%');
   assert.equal(nightBmOffer.costFunds, Math.round(dayBmPrice * 0.75), 'Black Market night price must be 25% cheaper');
 
-  // 训练场突袭警报：将 f1 与 f2 各派 1 名干员进入 f1 所属的 b_training_dojo（其余暂撤以避免路上被拦）
+  // 训练场突袭警报：将 f1 与 f2 各派 1 名代理人进入 f1 所属的 b_training_dojo（其余暂撤以避免路上被拦）
   const f1All = nightSnap.agents.filter((a) => a.factionId === 'f1');
   const f2All = nightSnap.agents.filter((a) => a.factionId === 'f2');
   const f1Unit = f1All[0];
@@ -615,7 +615,7 @@ test('昼夜战术法则、黑市夜幕 -25% 折扣、自动回收掉落与训�
   sim.castOperation('f2', { cardType: 'move', agentIds: [f2Unit.id], target: { buildingId: 'b_training_dojo', floorIndex: 0, roomIdx: 0 } });
   let sawAmbushAlert = false;
   let sawPhysicalPresence = false;
-  for (let i = 0; i < 600; i++) {
+  for (let i = 0; i < 1200; i++) {
     const evs = sim.step(50);
     if (evs.some((e) => e.type === 'ambushAlert' && e.buildingId === 'b_training_dojo')) {
       sawAmbushAlert = true;
@@ -627,7 +627,7 @@ test('昼夜战术法则、黑市夜幕 -25% 折扣、自动回收掉落与训�
   assert.equal(sawPhysicalPresence, true, 'Expected physical building presentFactions to reflect interior agents');
   assert.equal(sawAmbushAlert, true, 'Expected ambushAlert when enemy enters owned ROOM_TRAINING building');
 
-  // 自动回收：5v5 战斗掉落物资后，非交战邻近干员自动拾取并触发 salvage 事件
+  // 自动回收：5v5 战斗掉落物资后，非交战邻近代理人自动拾取并触发 salvage 事件
   const salvSim = createWorldSim({ roomId: 'salvage_check', seed: 417, mode: '5v5' });
   let sawSalvage = false;
   for (let i = 0; i < 700; i++) {
@@ -682,7 +682,7 @@ test('定向守御卡、多战区独立战术（支持 >3 个同时交锋区）�
     cardType: 'retreat',
     agentIds: snap0.agents.filter((a) => a.factionId === 'f2').map((a) => a.id),
   });
-  // 找该建筑的 ROOM_CONTROL（或 0 层）派一名 f1 干员前去占领
+  // 找该建筑的 ROOM_CONTROL（或 0 层）派一名 f1 代理人前去占领
   const destFloor = targetB.id === 'b_central_spire' || targetB.id === 'b_civic_exchange' ? 3
     : targetB.id === 'b_workshop_main' || targetB.id === 'b_blackmarket_hub' || targetB.id === 'b_watchtower_ne' || targetB.id === 'b_watchtower_sw' ? 2
       : 0;
@@ -692,7 +692,7 @@ test('定向守御卡、多战区独立战术（支持 >3 个同时交锋区）�
     target: { buildingId: capMission.targetBuildingId, floorIndex: destFloor, roomIdx: 0 },
   });
   let sawMissionComplete = false;
-  for (let i = 0; i < 600; i++) {
+  for (let i = 0; i < 1200; i++) {
     const evs = sim.step(50);
     if (evs.some((e) => e.type === 'missionComplete' && e.missionId === capMission.id)) {
       sawMissionComplete = true;
@@ -732,14 +732,14 @@ test('定向守御卡、多战区独立战术（支持 >3 个同时交锋区）�
   multiZoneSim.castOperation('f1', { cardType: 'retreat', agentIds: [mzF1[4].id] });
   multiZoneSim.castOperation('f2', { cardType: 'retreat', agentIds: [mzF2[4].id] });
 
-  const duelLanes = [-54, -28, 0, 32];
+  const duelLanes = [-118, -58, 0, 58];
   // 第 1 步：各就各位到各自通道的两翼（x = -38 / x = +38）
   for (let k = 0; k < 4; k++) {
     for (let w = 0; w < 35; w++) multiZoneSim.step(50);
     multiZoneSim.castOperation('f1', { cardType: 'move', agentIds: [mzF1[k].id], target: { x: -38, z: duelLanes[k] } });
     multiZoneSim.castOperation('f2', { cardType: 'move', agentIds: [mzF2[k].id], target: { x: 38, z: duelLanes[k] } });
   }
-  for (let i = 0; i < 240; i++) multiZoneSim.step(50); // 12s 就位
+  for (let i = 0; i < 500; i++) multiZoneSim.step(50); // 25s 就位
 
   // 第 2 步：4 路同步向中线推进接敌
   for (let k = 0; k < 4; k++) {
@@ -748,7 +748,7 @@ test('定向守御卡、多战区独立战术（支持 >3 个同时交锋区）�
     multiZoneSim.castOperation('f2', { cardType: 'move', agentIds: [mzF2[k].id], target: { x: 2, z: duelLanes[k] } });
   }
   let fourZonesSnap = null;
-  for (let i = 0; i < 400; i++) {
+  for (let i = 0; i < 500; i++) {
     multiZoneSim.step(50);
     const s = multiZoneSim.getSnapshot();
     if (s.zones.length >= 4) {
@@ -807,7 +807,7 @@ test('WS 新协议全链路（camelCase/snake_case 双向兼容）、/gui-v2 静
     c1.send({ type: 'reroll_facility', factionId: 'f2', facilityId: 'workshop' });
     assert.equal((await c1.waitFor((m) => m.type === 'error')).code, 'FORBIDDEN');
 
-    // c1 试图将工坊装甲装到 f2 干员身上 -> REJECTED
+    // c1 试图将工坊装甲装到 f2 代理人身上 -> REJECTED
     const f2Agent = w1.snapshot.agents.find((a) => a.factionId === 'f2');
     c1.send({ type: 'facility_action', facilityId: 'workshop', actionId: 'armor_plate', agentId: f2Agent.id });
     assert.equal((await c1.waitFor((m) => m.type === 'error')).code, 'REJECTED');
@@ -848,4 +848,77 @@ test('WS 新协议全链路（camelCase/snake_case 双向兼容）、/gui-v2 静
     if (c1) await c1.close();
     await srv.close();
   }
+});
+
+test('核心法则：手动选点部署（零自动复活）、撤离实地脱战（不消失不掉资源）与守御原地/定点双模式', () => {
+  const sim = createWorldSim({ roomId: 'core_rules_check', seed: 919, mode: 'city' });
+  sim.setFactionAi('f1', false);
+  sim.setFactionAi('f2', false);
+
+  const snap0 = sim.getSnapshot();
+  const f1Agents = snap0.agents.filter((a) => a.factionId === 'f1');
+
+  // 1. 守御卡双模式：无目标立即原地守御 + 指定坐标行军至防御点守御
+  const guardInPlace = sim.castOperation('f1', { cardType: 'guard', agentIds: [f1Agents[0].id] });
+  assert.equal(guardInPlace.ok, true);
+  assert.equal(sim.getSnapshot().agents.find((a) => a.id === f1Agents[0].id).guarding, true);
+
+  for (let i = 0; i < 90; i++) sim.step(50); // 等待守御卡冷却
+  const startPos = sim.getSnapshot().agents.find((a) => a.id === f1Agents[1].id);
+  const guardAtSpot = sim.castOperation('f1', {
+    cardType: 'guard',
+    agentIds: [f1Agents[1].id],
+    target: { x: startPos.x - 16, z: startPos.z + 6 },
+  });
+  assert.equal(guardAtSpot.ok, true);
+  for (let i = 0; i < 80; i++) sim.step(50);
+  const movedGuard = sim.getSnapshot().agents.find((a) => a.id === f1Agents[1].id);
+  assert.equal(movedGuard.guarding, true);
+  assert.ok(Math.hypot(movedGuard.x - startPos.x, movedGuard.z - startPos.z) > 8, 'Guard with target must march to designated defense spot');
+
+  // 2. 手动部署（绝不 MOBA 自动复活）：计划撤退冷却结束后停留在可部署待命态，玩家选点后才在目标坐标入场
+  const retId = f1Agents[2].id;
+  assert.equal(sim.castOperation('f1', { cardType: 'retreat', agentIds: [retId] }).ok, true);
+  for (let i = 0; i < 200; i++) sim.step(50); // 10s > 8s planned cooldown
+  const waitingSnap = sim.getSnapshot().agents.find((a) => a.id === retId);
+  assert.equal(waitingSnap.retreated, true, 'Human player agent must NOT auto-respawn when cooldown reaches 0');
+  assert.equal(waitingSnap.redeployReady, true, 'Ready off-field agent must expose redeployReady=true');
+  assert.equal(waitingSnap.redeployRemainingMs, 0);
+
+  const customDeploy = sim.redeploy('f1', retId, { x: -82, z: -10 });
+  assert.equal(customDeploy.ok, true);
+  const deployedSnap = sim.getSnapshot().agents.find((a) => a.id === retId);
+  assert.equal(deployedSnap.retreated, false);
+  assert.ok(Math.hypot(deployedSnap.x - (-82), deployedSnap.z - (-10)) < 3.0, `Expected manual deploy near (-82,-10), got (${deployedSnap.x},${deployedSnap.z})`);
+
+  // 3. 「撤离」战术 vs 「撤退」行动牌：处于交战态下达撤离战术 -> 实体拉远脱战、留在场上、不消失、不掉纯能弹药！
+  const disSim = createWorldSim({ roomId: 'disengage_check', seed: 505, mode: '5v5' });
+  disSim.setFactionAi('f1', false);
+  disSim.setFactionAi('f2', false);
+  // 推进直至 f1 代理人真正进入交战态
+  let engagedF1 = null;
+  for (let i = 0; i < 160; i++) {
+    disSim.step(50);
+    const s = disSim.getSnapshot();
+    engagedF1 = s.agents.find((a) => a.factionId === 'f1' && a.inCombat && !a.retreated);
+    if (engagedF1) break;
+  }
+  assert.ok(engagedF1, 'Expected f1 agent to enter active combat in 5v5');
+  const beforeDisengagePos = { x: engagedF1.x, z: engagedF1.z };
+
+  // 切换 f1 为「撤离」战术，同时让 f2 持衡/停追以便验证实地撤离脱离交战
+  disSim.setTactic('f1', 'disengage');
+  disSim.setTactic('f2', 'disengage');
+  let disengagedOnField = false;
+  for (let i = 0; i < 240; i++) {
+    disSim.step(50);
+    const cur = disSim.getSnapshot().agents.find((a) => a.id === engagedF1.id);
+    assert.equal(cur.retreated, false, 'Disengage tactic MUST NOT vanish/retire the agent off-field!');
+    if (!cur.inCombat && Math.hypot(cur.x - beforeDisengagePos.x, cur.z - beforeDisengagePos.z) > 2.0) {
+      disengagedOnField = true;
+      break;
+    }
+  }
+  assert.equal(disengagedOnField, true, 'Agent under disengage tactic must physically pull back on-field until inCombat clears');
+  assert.equal(disSim.getSnapshot().drops.length, 0, 'Disengage tactic must NOT drop Pure Energy / Ammo onto the ground');
 });

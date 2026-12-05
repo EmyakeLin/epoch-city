@@ -748,7 +748,7 @@ export class HudLayer {
     this._rosterTabBtn = document.createElement('button');
     this._rosterTabBtn.type = 'button';
     this._rosterTabBtn.className = 'hud-top-btn hud-tab-trigger';
-    this._rosterTabBtn.textContent = '干员(Tab)';
+    this._rosterTabBtn.textContent = '代理人(Tab)';
     this._rosterTabBtn.addEventListener('click', () => this.toggleRoster());
 
     topRight.append(clockBox, this._capturePill, modeBox, this._pauseBtn, this._muteBtn, this._rosterTabBtn);
@@ -1007,7 +1007,7 @@ export class HudLayer {
     handle.type = 'button';
     handle.className = 'roster-drawer-handle hud-interactive';
     handle.setAttribute('aria-expanded', 'false');
-    handle.textContent = '干员';
+    handle.textContent = '代理';
     handle.addEventListener('click', () => this.toggleRoster());
     this._drawerHandle = handle;
 

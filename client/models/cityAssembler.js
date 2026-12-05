@@ -809,8 +809,8 @@ export function assembleCityFromBlueprint(blueprint = CITY_MAP_BLUEPRINT) {
   const crosswalkCenterY = GROUND_LAYERS.CROSSWALK_TOP - crosswalkThickness * 0.5;
   const crosswalkRects = [];
   for (let i = -3; i <= 3; i++) {
-    const offset = i * 1.15;
-    for (const s of [-6.2, 6.2]) {
+    const offset = i * 1.25;
+    for (const s of [-7.4, 7.4]) {
       const cw1 = makeBox(1.8, crosswalkThickness, 0.55, laneMarkMat, s, crosswalkCenterY, offset, 'crosswalk_ew');
       const cw2 = makeBox(0.55, crosswalkThickness, 1.8, laneMarkMat, offset, crosswalkCenterY, s, 'crosswalk_ns');
       cw1.castShadow = false;
@@ -894,7 +894,7 @@ export function assembleCityFromBlueprint(blueprint = CITY_MAP_BLUEPRINT) {
     const isH = Math.abs(r.x2 - r.x1) >= Math.abs(r.z2 - r.z1);
     const start = isH ? Math.min(r.x1, r.x2) : Math.min(r.z1, r.z2);
     const end = isH ? Math.max(r.x1, r.x2) : Math.max(r.z1, r.z2);
-    const step = r.kind === 'avenue' ? 22 : 24;
+    const step = r.kind === 'avenue' ? 32 : 36;
     const edgeOff = r.width * 0.5 + 1.05;
 
     for (let p = start + 8; p <= end - 8; p += step) {
@@ -920,20 +920,20 @@ export function assembleCityFromBlueprint(blueprint = CITY_MAP_BLUEPRINT) {
   const propsGroup = new THREE.Group();
   propsGroup.name = 'district_landmarks_and_props';
 
-  // Workshop Street overhead gantries spanning r_ew_south near (-50, 32) and r_ns_west near (-44, 24)
-  propsGroup.add(createWorkshopGantry(-52, 32, 8.6, Math.PI * 0.5, sharedMats, nightMaterials));
-  propsGroup.add(createWorkshopGantry(-44, 18, 8.6, 0, sharedMats, nightMaterials));
+  // Workshop Street overhead gantries spanning r_ew_south near (-102, 58) and r_ns_west near (-68, 30)
+  propsGroup.add(createWorkshopGantry(-102, 58, 10.2, Math.PI * 0.5, sharedMats, nightMaterials));
+  propsGroup.add(createWorkshopGantry(-68, 30, 10.2, 0, sharedMats, nightMaterials));
 
-  // Black Market clandestine neon archway & lantern clusters spanning r_ew_north near (50, -32) & r_ns_east near (44, -20)
-  propsGroup.add(createBlackMarketArchway(52, -32, 8.6, Math.PI * 0.5, sharedMats, nightMaterials));
-  propsGroup.add(createBlackMarketArchway(44, -16, 8.6, 0, sharedMats, nightMaterials));
+  // Black Market clandestine neon archway & lantern clusters spanning r_ew_north near (102, -58) & r_ns_east near (68, -30)
+  propsGroup.add(createBlackMarketArchway(102, -58, 10.2, Math.PI * 0.5, sharedMats, nightMaterials));
+  propsGroup.add(createBlackMarketArchway(68, -30, 10.2, 0, sharedMats, nightMaterials));
 
   // Downtown plaza planters & signage totems at corners near central intersection
   const downtownDecorCoords = [
-    [-7.5, -7.5],
-    [7.5, -7.5],
-    [-7.5, 7.5],
-    [7.5, 7.5],
+    [-9.5, -9.5],
+    [9.5, -9.5],
+    [-9.5, 9.5],
+    [9.5, 9.5],
   ];
   for (const [px, pz] of downtownDecorCoords) {
     if (!overlapsBuilding(px, pz, blueprint.buildings, 1.0) && !overlapsRoad(px, pz, blueprint.roads, 0.4)) {
@@ -941,22 +941,24 @@ export function assembleCityFromBlueprint(blueprint = CITY_MAP_BLUEPRINT) {
     }
   }
 
-  // Suburb low tactical cover props (barricades, planters, supply crate clusters)
+  // Suburb & arterial low tactical cover props (barricades, planters, supply crate clusters)
   const suburbPropSpecs = [
-    { kind: 'barricade', x: -56, z: -8, rotY: 0.1 },
-    { kind: 'barricade', x: -56, z: -26, rotY: Math.PI * 0.5 },
-    { kind: 'crates', x: -74, z: -8, rotY: 0.4 },
-    { kind: 'planter', x: -74, z: -28, rotY: 0 },
-    { kind: 'barricade', x: 56, z: 8, rotY: -0.1 },
-    { kind: 'barricade', x: 56, z: 26, rotY: Math.PI * 0.5 },
-    { kind: 'crates', x: 74, z: 8, rotY: -0.3 },
-    { kind: 'planter', x: 74, z: 28, rotY: 0 },
-    { kind: 'barricade', x: -12, z: -42, rotY: 0 },
-    { kind: 'barricade', x: 12, z: 42, rotY: 0 },
-    { kind: 'planter', x: -34, z: -42, rotY: 0 },
-    { kind: 'planter', x: 34, z: 42, rotY: 0 },
-    { kind: 'crates', x: -66, z: 24, rotY: 0.25 },
-    { kind: 'crates', x: 66, z: -24, rotY: -0.25 },
+    { kind: 'barricade', x: -84, z: -16, rotY: 0.1 },
+    { kind: 'barricade', x: -84, z: -42, rotY: Math.PI * 0.5 },
+    { kind: 'crates', x: -134, z: -16, rotY: 0.4 },
+    { kind: 'planter', x: -134, z: -44, rotY: 0 },
+    { kind: 'barricade', x: 84, z: 16, rotY: -0.1 },
+    { kind: 'barricade', x: 84, z: 42, rotY: Math.PI * 0.5 },
+    { kind: 'crates', x: 134, z: 16, rotY: -0.3 },
+    { kind: 'planter', x: 134, z: 44, rotY: 0 },
+    { kind: 'barricade', x: -16, z: -76, rotY: 0 },
+    { kind: 'barricade', x: 16, z: 76, rotY: 0 },
+    { kind: 'planter', x: -54, z: -74, rotY: 0 },
+    { kind: 'planter', x: 54, z: 74, rotY: 0 },
+    { kind: 'crates', x: -128, z: 36, rotY: 0.25 },
+    { kind: 'crates', x: 128, z: -36, rotY: -0.25 },
+    { kind: 'barricade', x: -158, z: -14, rotY: 0.15 },
+    { kind: 'barricade', x: 158, z: 14, rotY: -0.15 },
   ];
   for (const sp of suburbPropSpecs) {
     if (!overlapsBuilding(sp.x, sp.z, blueprint.buildings, 1.2) && !overlapsRoad(sp.x, sp.z, blueprint.roads, 0.5)) {

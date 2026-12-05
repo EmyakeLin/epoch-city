@@ -17,18 +17,30 @@
   ];
 
   const MAP_BUILDINGS = [
-    { id: 'b_central_spire', name: '中心塔楼', short: '中枢', kind: 'control', x: -16, z: -15, w: 16, d: 14, floors: 6, owner: null },
-    { id: 'b_civic_exchange', name: '中城商业厦', short: '商厦', kind: 'shop', x: 16, z: 15, w: 16, d: 14, floors: 5, owner: null },
-    { id: 'b_watchtower_ne', name: '东望哨塔楼', short: '东哨', kind: 'control', x: 18, z: -16, w: 14, d: 12, floors: 4, owner: 'f2' },
-    { id: 'b_watchtower_sw', name: '西望哨塔楼', short: '西哨', kind: 'control', x: -18, z: 16, w: 14, d: 12, floors: 4, owner: 'f1' },
-    { id: 'b_workshop_main', name: '工坊街·军械总坊', short: '工坊', kind: 'workshop', x: -54, z: 22, w: 16, d: 12, floors: 3, owner: null },
-    { id: 'b_training_dojo', name: '南区实战训练场', short: '训练', kind: 'training', x: -30, z: 46, w: 16, d: 12, floors: 2, owner: 'f1' },
-    { id: 'b_blackmarket_hub', name: '暗影黑市总阁', short: '黑市', kind: 'blackmarket', x: 54, z: -22, w: 16, d: 12, floors: 3, owner: null },
-    { id: 'b_training_east', name: '北区战术演武馆', short: '演武', kind: 'training', x: 30, z: -46, w: 16, d: 12, floors: 2, owner: 'f2' },
-    { id: 'b_suburb_hq_w', name: '西郊据点与医疗站', short: '据点', kind: 'clinic', x: -66, z: -18, w: 16, d: 14, floors: 3, owner: 'f1' },
-    { id: 'b_suburb_hq_e', name: '东郊据点与医疗站', short: '敌营', kind: 'clinic', x: 66, z: 18, w: 16, d: 14, floors: 3, owner: 'f2' },
-    { id: 'b_suburb_shop_n', name: '北郊补给商店', short: '北店', kind: 'shop', x: -22, z: -46, w: 13, d: 11, floors: 2, owner: null },
-    { id: 'b_suburb_shop_s', name: '南郊补给商店', short: '南店', kind: 'shop', x: 22, z: 46, w: 13, d: 11, floors: 2, owner: null },
+    { id: 'b_central_spire', name: '中心塔楼', short: '中枢', kind: 'control', x: -24, z: -24, w: 18, d: 16, floors: 10, owner: null },
+    { id: 'b_civic_exchange', name: '中城商业厦', short: '商厦', kind: 'shop', x: 24, z: 24, w: 18, d: 16, floors: 8, owner: null },
+    { id: 'b_watchtower_ne', name: '东望哨塔楼', short: '东哨', kind: 'control', x: 26, z: -24, w: 16, d: 14, floors: 6, owner: 'f2' },
+    { id: 'b_watchtower_sw', name: '西望哨塔楼', short: '西哨', kind: 'control', x: -26, z: 24, w: 16, d: 14, floors: 6, owner: 'f1' },
+    { id: 'b_downtown_clinic_nw', name: '中城急救中心', short: '急救', kind: 'clinic', x: -50, z: -26, w: 14, d: 14, floors: 5, owner: null },
+    { id: 'b_downtown_plaza_se', name: '东区银穹商厦', short: '银穹', kind: 'shop', x: 50, z: 26, w: 14, d: 14, floors: 7, owner: null },
+    { id: 'b_skybridge_tower_sw', name: '西城观察大厦', short: '观察', kind: 'control', x: -50, z: 26, w: 14, d: 14, floors: 7, owner: null },
+    { id: 'b_clock_spire_ne', name: '钟塔金融楼', short: '钟塔', kind: 'control', x: 50, z: -26, w: 14, d: 14, floors: 8, owner: null },
+    { id: 'b_workshop_main', name: '工坊街·军械总坊', short: '工坊', kind: 'workshop', x: -102, z: 30, w: 18, d: 14, floors: 4, owner: null },
+    { id: 'b_workshop_forge', name: '重锻铸造工坊', short: '铸造', kind: 'workshop', x: -124, z: 86, w: 16, d: 14, floors: 3, owner: null },
+    { id: 'b_training_dojo', name: '南区实战训练场', short: '训练', kind: 'training', x: -88, z: 86, w: 16, d: 14, floors: 3, owner: 'f1' },
+    { id: 'b_workshop_depot', name: '工坊街·弹药储库', short: '弹库', kind: 'workshop', x: -36, z: 86, w: 16, d: 12, floors: 3, owner: null },
+    { id: 'b_blackmarket_hub', name: '暗影黑市总阁', short: '黑市', kind: 'blackmarket', x: 102, z: -30, w: 18, d: 14, floors: 4, owner: null },
+    { id: 'b_blackmarket_vault', name: '密约纯能金库', short: '金库', kind: 'blackmarket', x: 124, z: -86, w: 16, d: 14, floors: 5, owner: null },
+    { id: 'b_training_east', name: '北区战术演武馆', short: '演武', kind: 'training', x: 88, z: -86, w: 16, d: 14, floors: 3, owner: 'f2' },
+    { id: 'b_blackmarket_alley', name: '夜雾暗巷交易所', short: '暗巷', kind: 'blackmarket', x: 36, z: -86, w: 16, d: 12, floors: 3, owner: null },
+    { id: 'b_suburb_hq_w', name: '西郊据点与医疗站', short: '据点', kind: 'clinic', x: -116, z: -30, w: 18, d: 14, floors: 4, owner: 'f1' },
+    { id: 'b_suburb_hq_e', name: '东郊据点与医疗站', short: '敌营', kind: 'clinic', x: 116, z: 30, w: 18, d: 14, floors: 4, owner: 'f2' },
+    { id: 'b_suburb_shop_n', name: '北郊补给商店', short: '北店', kind: 'shop', x: -36, z: -86, w: 15, d: 12, floors: 3, owner: null },
+    { id: 'b_suburb_shop_s', name: '南郊补给商店', short: '南店', kind: 'shop', x: 36, z: 86, w: 15, d: 12, floors: 3, owner: null },
+    { id: 'b_suburb_relay_nw', name: '西郊通信高塔', short: '西塔', kind: 'control', x: -106, z: -86, w: 14, d: 14, floors: 4, owner: null },
+    { id: 'b_suburb_relay_se', name: '东郊雷达高塔', short: '东塔', kind: 'control', x: 106, z: 86, w: 14, d: 14, floors: 4, owner: null },
+    { id: 'b_outer_outpost_w', name: '西陲旧厂房', short: '西厂', kind: 'workshop', x: -176, z: -26, w: 16, d: 14, floors: 2, owner: null },
+    { id: 'b_outer_outpost_e', name: '东陲物流站', short: '东站', kind: 'shop', x: 176, z: 26, w: 16, d: 14, floors: 2, owner: null },
   ];
 
   const INITIAL_MISSIONS = [
@@ -148,7 +160,7 @@
       shortName: '黑市',
       items: [
         { id: 'bm_energy', name: '高纯度纯能芯块', desc: '纯能储备 +120，在场全员纯能 +25', costFunds: 240, costEnergy: 0, effect: 'energy', amount: 120 },
-        { id: 'bm_recruit', name: '干员契约招募', desc: '扩编 1 名新干员入列', costFunds: 420, costEnergy: 40, effect: 'recruit', amount: 1 },
+        { id: 'bm_recruit', name: '代理人契约招募', desc: '扩编 1 名新代理人入列', costFunds: 420, costEnergy: 40, effect: 'recruit', amount: 1 },
         { id: 'bm_mod', name: '决战技光点芯', desc: '决战技骰面下限 +2', costFunds: 520, costEnergy: 60, effect: 'buff', amount: 1 },
       ],
     },
@@ -157,7 +169,7 @@
       name: '工坊街军械总坊',
       shortName: '工坊街',
       items: [
-        { id: 'ws_ammo', name: '穿甲弹药整备', desc: '火器干员弹药补满', costFunds: 160, costEnergy: 15, effect: 'ammo', amount: 6 },
+        { id: 'ws_ammo', name: '穿甲弹药整备', desc: '火器代理人弹药补满', costFunds: 160, costEnergy: 15, effect: 'ammo', amount: 6 },
         { id: 'ws_chip', name: '武器光点芯片', desc: '攻击等级 +2，强化骰阶', costFunds: 380, costEnergy: 35, effect: 'chip', amount: 1 },
         { id: 'ws_sniper', name: '高台狙击稳定架', desc: '高台射程 +5m，攻级 +2', costFunds: 320, costEnergy: 25, effect: 'buff', amount: 1 },
       ],
@@ -167,9 +179,9 @@
       name: '城区综合补给商店',
       shortName: '商店',
       items: [
-        { id: 'sh_med', name: '医疗加速凭证', desc: '场下干员剩余再部署冷却 -60%', costFunds: 150, costEnergy: 0, effect: 'medicalAll', amount: 1 },
+        { id: 'sh_med', name: '医疗加速凭证', desc: '场下代理人剩余整备冷却 -60%', costFunds: 150, costEnergy: 0, effect: 'medicalAll', amount: 1 },
         { id: 'sh_op', name: '操作卡调度芯片', desc: '操作卡冷却缩减', costFunds: 260, costEnergy: 0, effect: 'upgradeOp', amount: 1 },
-        { id: 'sh_heal', name: '野战纯能急救包', desc: '在场干员生命 +40，纯能 +20', costFunds: 210, costEnergy: 0, effect: 'healSquad', amount: 40 },
+        { id: 'sh_heal', name: '野战纯能急救包', desc: '在场代理人生命 +40，纯能 +20', costFunds: 210, costEnergy: 0, effect: 'healSquad', amount: 40 },
       ],
     },
     training: {
@@ -177,7 +189,7 @@
       name: '南区实战训练场',
       shortName: '训练场',
       items: [
-        { id: 'tr_level', name: '实战晋升', desc: '选中干员等级 +1', costFunds: 360, costEnergy: 25, effect: 'levelUp', amount: 1 },
+        { id: 'tr_level', name: '实战晋升', desc: '选中代理人等级 +1', costFunds: 360, costEnergy: 25, effect: 'levelUp', amount: 1 },
         { id: 'tr_tactic', name: '高阶战术逻辑', desc: '解锁新战术规则', costFunds: 240, costEnergy: 0, effect: 'unlockTactic', amount: 1 },
         { id: 'tr_bal', name: '平衡恢复特训', desc: '脱战平衡恢复 +20%', costFunds: 290, costEnergy: 15, effect: 'buff', amount: 1 },
       ],
@@ -185,7 +197,7 @@
   };
 
   const TACTIC_CONDITIONS = [
-    '己方任一干员平衡 < 30%',
+    '己方任一代理人平衡 < 30%',
     '敌方火器主手弹药 = 0',
     '当前战区形成 2v1 夹击',
     '己方主拼点手生命 < 40%',
@@ -217,12 +229,19 @@
       selectedAgentId: 'ag_08',
 
       // Operations state
-      activeOperation: null,       // null | 'move' | 'prepare' | 'guard' | 'retreat'
-      moveStep: 0,                 // 0: idle, 1: wheel radial selection, 2: target pin
-      radialRadiusMeters: 16,
-      radialRadiusVisualPx: 92,
+      activeOperation: null,       // null | 'move' | 'prepare' | 'guard' | 'retreat' | 'deploy'
+      deployingAgentId: null,      // agent id currently being manually deployed onto 3D map
+      moveStep: 0,                 // 0: idle, 1: wheel radial / roster selection, 2: target pin
+      radialRadiusMeters: 3.6,
+      radialRadiusVisualPx: 54,
       selectedOutOfCombatIds: ['ag_10', 'ag_11', 'ag_12'],
-      guardPreviewFacingDeg: 35,
+
+      // Tactile HUD spring animation states
+      opCardLift: [0, 0, 0, 0],
+      overlayAnimT: 0,
+      popoverAnimT: 0,
+      opBannerAnimT: 0,
+      animClock: 0,
 
       // Per-Engagement-Zone Tactics (unlimited dynamic zones with sliding viewport)
       zones: ENGAGEMENT_ZONES.map((z) => Object.assign({}, z)),

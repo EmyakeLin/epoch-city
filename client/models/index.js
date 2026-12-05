@@ -7,5 +7,7 @@ export * from './sharedMaterials.js';
 export * from './buildingComponents.js';
 export * from './cityAssembler.js';
 export * from './dayNightSystem.js';
+export * from './animClips.js';
+export * from './animController.js';
 export * from './weaponRig.js';
 export * from './characterAssembler.js';
