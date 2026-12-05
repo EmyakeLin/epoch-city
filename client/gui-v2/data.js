@@ -136,13 +136,20 @@
       { id: 'ag_15', emblem: 15, name: '孤灯·隼', weapon: '重型栓狙', onField: false, status: 'redeploy', zoneId: null, hp: 74, maxHp: 96, bal: 68, maxBal: 100, energy: 40, maxEnergy: 90, usesAmmo: true, ammo: 2, maxAmmo: 6, ready: [0.6, 0.4, 0.1], statuses: [14, 7], deck: makeDeck(2, 10, 3), staggered: false, redeployRemain: 5.2, redeployTotal: 8.0, medicalUsed: true },
       { id: 'ag_16', emblem: 16, name: '重钟·熊', weapon: '破甲大锤', onField: false, status: 'redeploy', zoneId: null, hp: 90, maxHp: 175, bal: 40, maxBal: 115, energy: 30, maxEnergy: 105, usesAmmo: false, ammo: 0, maxAmmo: 0, ready: [0.3, 0.2, 0], statuses: [14], deck: makeDeck(6, 8, 7), staggered: false, redeployRemain: 14.8, redeployTotal: 18.0, medicalUsed: false },
     ];
-    return specs.map((a) => Object.assign({
+    return specs.map((a, idx) => Object.assign({
       level: 12,
       hpVisual: a.hp,
       balanceVisual: a.bal,
       redeployRemain: 0,
       redeployTotal: 0,
       medicalUsed: false,
+      queuedSlot: null,
+      combatPhase: a.status === 'combat' ? (['clash', 'declaring', 'attacking', 'recovery', 'ready'][idx % 5]) : 'resting',
+      phaseRemainMs: a.status === 'combat' && (idx % 5 === 1 || idx % 5 === 3) ? 450 : 0,
+      phaseTotalMs: a.status === 'combat' && (idx % 5 === 1 || idx % 5 === 3) ? 900 : 0,
+      round: 1,
+      actionRemaining: 3 - (idx % 3),
+      actionCapacity: 3,
     }, a));
   }
 

@@ -877,7 +877,26 @@
     const isHovered = state.hoveredCombatAgentId === ag.id || state.hoveredAgentId === ag.id;
     const isSelected = state.selectedAgentId === ag.id;
     const isCritical = ag.staggered || (ag.hp / ag.maxHp) < 0.35;
-    const hasFinisher = !ag.staggered && ag.deck && (ag.deck.slotQ.tier === 'finisher' || ag.deck.slotE.tier === 'finisher');
+    const qEmpty = Boolean(!ag.staggered && ag.deck && ag.deck.slotQ && ag.deck.slotQ.empty);
+    const eEmpty = Boolean(!ag.staggered && ag.deck && ag.deck.slotE && ag.deck.slotE.empty);
+    const bothSpent = qEmpty && eEmpty;
+    const hasFinisher = !ag.staggered && ag.deck && (
+      (!qEmpty && ag.deck.slotQ.tier === 'finisher') || (!eEmpty && ag.deck.slotE.tier === 'finisher')
+    );
+
+    const phase = ag.combatPhase || 'ready';
+    const phasePalette = {
+      ready: '#00A372',
+      declaring: '#0EA5E9',
+      clash: '#F0A202',
+      attacking: '#E63229',
+      recovery: '#6366F1',
+      resting: '#64748B',
+    };
+    const phaseCol = phasePalette[phase] || '#00A372';
+    const phaseRatio = (phase === 'declaring' || phase === 'recovery') && ag.phaseTotalMs > 0
+      ? Math.max(0.06, Math.min(1, 1 - (ag.phaseRemainMs || 0) / ag.phaseTotalMs))
+      : 1;
 
     const tileFill = isHovered ? '#FFF8E3' : (isCritical ? '#FBE9E8' : COLOR.paperLight);
     const tileStroke = isHovered ? COLOR.factionBlue : (isSelected ? COLOR.factionAmber : (isCritical ? COLOR.factionRed : COLOR.inkDark));
@@ -885,12 +904,16 @@
       x: 0, y: 0, w: 84, h: 56, cut: 5, mode: 'tr',
       fill: tileFill, stroke: tileStroke, lineWidth: isHovered || isSelected ? 2.2 : 1.3,
     });
+    // Left vertical live Combat Phase stripe (pure vector, zero text!)
+    ctx.fillStyle = phaseCol;
+    ctx.fillRect(0.8, 1.5, 2.8, 53);
+
     if (isHovered) {
-      ctx.fillStyle = COLOR.factionBlue; ctx.fillRect(0, 0, 34, 2.5);
+      ctx.fillStyle = COLOR.factionBlue; ctx.fillRect(3.6, 0, 32, 2.5);
     } else if (isSelected) {
-      ctx.fillStyle = COLOR.factionAmber; ctx.fillRect(0, 0, 28, 2.5);
+      ctx.fillStyle = COLOR.factionAmber; ctx.fillRect(3.6, 0, 26, 2.5);
     } else if (isCritical) {
-      ctx.fillStyle = COLOR.factionRed; ctx.fillRect(0, 53.5, 84, 2.5);
+      ctx.fillStyle = COLOR.factionRed; ctx.fillRect(3.6, 53.5, 80.4, 2.5);
     } else if (hasFinisher) {
       ctx.beginPath(); ctx.moveTo(79, 0); ctx.lineTo(84, 0); ctx.lineTo(84, 5); ctx.closePath();
       ctx.fillStyle = COLOR.factionRed; ctx.fill();
@@ -899,27 +922,70 @@
     // Top-left 16x16 Geometric Agent Emblem box
     ctx.fillStyle = COLOR.inkDark;
     ctx.fillRect(5, 5, 16, 16);
-    drawAgentEmblem(ctx, ag.emblem, 5, 5, 16, COLOR.paperLight, isCritical ? COLOR.factionRed : COLOR.factionBlue);
+    drawAgentEmblem(ctx, ag.emblem, 5, 5, 16, COLOR.paperLight, isCritical ? COLOR.factionRed : phaseCol);
 
     // Top-right HP (54x5) + Balance (54x4) bars with 25/50/75 ticks
-    P.drawTacticalBar(ctx, 25, 7, 54, 5, ag.hpVisual / ag.maxHp, COLOR.hpFill, COLOR.hpTrackLight, 4);
+    P.drawTacticalBar(ctx, 25, 6.5, 54, 5, ag.hpVisual / ag.maxHp, COLOR.hpFill, COLOR.hpTrackLight, 4);
     if (ag.staggered) {
-      P.drawStripeBand(ctx, 25, 15, 54, 4, COLOR.factionRed, COLOR.paperTrack, 5, 2, 0);
+      P.drawStripeBand(ctx, 25, 13.5, 54, 4, COLOR.factionRed, COLOR.paperTrack, 5, 2, 0);
     } else {
-      P.drawTacticalBar(ctx, 25, 15, 54, 4, ag.balanceVisual / ag.maxBal, COLOR.balanceFill, COLOR.balanceTrackLight, 0);
+      P.drawTacticalBar(ctx, 25, 13.5, 54, 4, ag.balanceVisual / ag.maxBal, COLOR.balanceFill, COLOR.balanceTrackLight, 0);
     }
-    P.drawLine(ctx, 5, 24, 79, 24, COLOR.lineMid, 0.8);
 
-    // Bottom-left Far-Left Translucent Next-Skill Ghost Icon + Bracket (x=5, y=31)
+    // Live Combat Phase Progress Bar (x=25..79, y=20.2, h=3.2 — shows recovery/declare countdown or clash/attack active state!)
+    ctx.fillStyle = COLOR.paperTrack;
+    ctx.fillRect(25, 20.2, 54, 3.2);
+    ctx.fillStyle = phaseCol;
+    const phaseBarW = Math.max(3, Math.round(54 * phaseRatio));
+    ctx.fillRect(25, 20.2, phaseBarW, 3.2);
+    if (phase === 'clash' || phase === 'attacking') {
+      const pulseW = 10;
+      const scanX = 25 + Math.floor((((state.animClock || 0) * 62) % (54 - pulseW)));
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(scanX, 20.4, pulseW, 2.6);
+    }
+
+    // Pure-vector Phase Glyph (x=5..21, y=22..26) + Personal Round Action Grid Pips (x=5..21, y=49..52)
     ctx.save();
-    ctx.strokeStyle = COLOR.textSubOnLight; ctx.lineWidth = 1; ctx.setLineDash([2, 2]);
-    ctx.beginPath(); ctx.moveTo(5.5, 33); ctx.lineTo(5.5, 45); ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.globalAlpha = isHovered ? 0.42 : 0.30;
-    ctx.beginPath(); ctx.moveTo(20.2, 37.2); ctx.lineTo(22, 39); ctx.lineTo(20.2, 40.8); ctx.stroke();
-    const ghostIcon = ag.staggered ? 'recover' : (ag.deck ? ag.deck.nextGhost.iconId : 1);
-    drawSkillIcon(ctx, ghostIcon, 6.5, 32, 13, COLOR.inkDark, COLOR.factionRed);
+    ctx.fillStyle = phaseCol;
+    ctx.strokeStyle = phaseCol;
+    ctx.lineWidth = 1.1;
+    if (phase === 'clash') {
+      ctx.beginPath(); ctx.moveTo(9, 22); ctx.lineTo(17, 26); ctx.moveTo(17, 22); ctx.lineTo(9, 26); ctx.stroke();
+    } else if (phase === 'attacking') {
+      ctx.beginPath(); ctx.moveTo(8, 25.5); ctx.lineTo(13, 21.8); ctx.lineTo(18, 25.5); ctx.closePath(); ctx.fill();
+    } else if (phase === 'recovery') {
+      ctx.beginPath(); ctx.moveTo(9.5, 22); ctx.lineTo(16.5, 22); ctx.lineTo(9.5, 26); ctx.lineTo(16.5, 26); ctx.closePath(); ctx.stroke();
+    } else if (phase === 'declaring') {
+      ctx.beginPath(); ctx.arc(13, 24, 2.2, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillRect(12.2, 23.2, 1.6, 1.6);
+    } else {
+      ctx.fillRect(9.5, 22.8, 7, 2.4);
+    }
     ctx.restore();
+
+    // Bottom-left Far-Left Translucent Next-Skill Ghost Icon + Bracket (brightens when both slots spent!)
+    ctx.save();
+    ctx.strokeStyle = bothSpent ? COLOR.factionAmber : COLOR.textSubOnLight;
+    ctx.lineWidth = bothSpent ? 1.3 : 1;
+    ctx.setLineDash([2, 2]);
+    ctx.beginPath(); ctx.moveTo(5.5, 30); ctx.lineTo(5.5, 42); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = bothSpent ? 0.78 : (isHovered ? 0.45 : 0.30);
+    ctx.beginPath(); ctx.moveTo(20.2, 34.2); ctx.lineTo(22, 36); ctx.lineTo(20.2, 37.8); ctx.stroke();
+    const ghostIcon = ag.staggered ? 'recover' : (ag.deck ? ag.deck.nextGhost.iconId : 1);
+    drawSkillIcon(ctx, ghostIcon, 6.5, 29.5, 13, bothSpent ? COLOR.factionAmber : COLOR.inkDark, COLOR.factionRed);
+    ctx.restore();
+
+    // Personal Round Action Grid Pips below ghost icon (e.g. 3 grids before roundEnd refill!)
+    const cap = Math.max(1, Math.min(5, ag.actionCapacity || 3));
+    const rem = Math.max(0, Math.min(cap, ag.actionRemaining ?? cap));
+    const pipW = cap <= 3 ? 4.4 : 3.2;
+    const pipGap = 1.4;
+    for (let g = 0; g < cap; g += 1) {
+      ctx.fillStyle = g < rem ? (bothSpent ? COLOR.factionAmber : COLOR.inkDark) : COLOR.paperTrack;
+      ctx.fillRect(5.5 + g * (pipW + pipGap), 48.2, pipW, 3.2);
+    }
 
     // Two side-by-side 24x24 Vector Skill Slots (x=25 and x=55, y=27)
     const slots = [
@@ -930,6 +996,21 @@
       const s = slots[k];
       const slotHov = state.hoveredHitId === `skill:${ag.id}:${s.key}`;
       const isRec = ag.staggered;
+      const isEmptySlot = Boolean(!isRec && s.skill && s.skill.empty);
+      const isQueued = ag.queuedSlot === k;
+
+      if (isEmptySlot) {
+        // Spent manual skill slot for THIS personal round -> recessed dashed empty socket until roundEnd!
+        P.drawPlate(ctx, { x: s.sx, y: 27, w: 24, h: 24, cut: 3.5, mode: 'tr', fill: '#D9D4C8', stroke: COLOR.textMutedOnLight, lineWidth: 1, dashed: true });
+        ctx.strokeStyle = COLOR.textMutedOnLight;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(s.sx + 7, 44);
+        ctx.lineTo(s.sx + 17, 34);
+        ctx.stroke();
+        continue;
+      }
+
       const tier = isRec ? 'recover' : (s.skill ? s.skill.tier : 'special');
       let bg = COLOR.inkDark, bd = COLOR.inkDark, rib = COLOR.factionBlue, fg = COLOR.paperLight;
       if (tier === 'recover') { bg = '#FDF0CF'; bd = COLOR.factionAmber; rib = COLOR.factionAmber; fg = COLOR.inkDark; }
@@ -938,11 +1019,14 @@
       else { bg = '#161C26'; bd = COLOR.factionBlue; rib = COLOR.factionBlue; fg = '#E8F2FF'; }
 
       if (s.flash > 0.05) { bg = rib; fg = COLOR.inkDark; }
-      P.drawPlate(ctx, { x: s.sx, y: 27, w: 24, h: 24, cut: 3.5, mode: 'tr', fill: bg, stroke: slotHov ? COLOR.factionBlue : bd, lineWidth: slotHov ? 1.8 : 1.1 });
-      ctx.fillStyle = rib; ctx.fillRect(s.sx + 1, 28, 19, 2);
-      if (tier === 'finisher') { ctx.fillRect(s.sx + 6, 48.2, 12, 1.5); }
+      P.drawPlate(ctx, { x: s.sx, y: 27, w: 24, h: 24, cut: 3.5, mode: 'tr', fill: bg, stroke: isQueued ? COLOR.factionAmber : (slotHov ? COLOR.factionBlue : bd), lineWidth: isQueued ? 2.1 : (slotHov ? 1.8 : 1.1) });
+      ctx.fillStyle = isQueued ? COLOR.factionAmber : rib; ctx.fillRect(s.sx + 1, 28, 19, 2);
+      if (isQueued) {
+        ctx.fillStyle = COLOR.factionAmber;
+        ctx.fillRect(s.sx + 2, 48.2, 20, 2);
+      } else if (tier === 'finisher') { ctx.fillRect(s.sx + 6, 48.2, 12, 1.5); }
       drawSkillIcon(ctx, isRec ? 'recover' : (s.skill ? s.skill.iconId : 1), s.sx + 5, 32.5, 14, fg, COLOR.factionRed);
-      if (isHovered || slotHov) {
+      if (!isQueued && (isHovered || slotHov)) {
         ctx.fillStyle = slotHov ? COLOR.factionBlue : COLOR.inkDark;
         ctx.fillRect(s.sx + 4, 49.4, 16, 1.6);
       }
@@ -951,12 +1035,14 @@
     ctx.restore();
   }
 
-  // Floating Combat Inspector Strip positioned STRICTLY ABOVE layout.combatRect (preserves 0 text inside combatRect!)
+  // Floating Combat Phase & Round Inspector Strip positioned STRICTLY ABOVE layout.combatRect (preserves 0 text inside combatRect!)
   function drawCombatHoverCallout(ctx, layout, state) {
     if (state.activeOverlay || (state.matchState && state.matchState.status === 'victory')) return;
-    const focusId = state.hoveredCombatAgentId || state.hoveredAgentId;
-    if (!focusId) return;
-    const slot = layout.combatSlots.find((s) => s.agent && s.agent.id === focusId);
+    const focusId = state.hoveredCombatAgentId || state.hoveredAgentId || state.selectedAgentId;
+    let slot = focusId ? layout.combatSlots.find((s) => s.agent && s.agent.id === focusId) : null;
+    if (!slot) {
+      slot = layout.combatSlots.find((s) => s.agent) || null;
+    }
     if (!slot || !slot.agent) return;
 
     const ag = slot.agent;
@@ -966,31 +1052,59 @@
     const bx = cr.x;
     const by = cr.y - bh - 6;
 
+    const phase = ag.combatPhase || 'ready';
+    const secStr = ag.phaseRemainMs > 40 ? ` ${(ag.phaseRemainMs / 1000).toFixed(1)}s` : '';
+    const phaseMeta = {
+      ready: { text: '就绪', col: COLOR.factionJade, dark: false },
+      declaring: { text: `声明${secStr}`, col: '#0EA5E9', dark: false },
+      clash: { text: '拼点中', col: COLOR.factionAmber, dark: true },
+      attacking: { text: '攻击中', col: COLOR.factionRed, dark: false },
+      recovery: { text: `等待${secStr}`, col: '#6366F1', dark: false },
+      resting: { text: '休整', col: '#64748B', dark: false },
+    }[phase] || { text: '交战', col: COLOR.factionBlue, dark: false };
+
     ctx.save();
     P.drawPlate(ctx, {
       x: bx, y: by, w: bw, h: bh, cut: 7, mode: 'tr-bl',
-      fill: COLOR.inkDark, stroke: COLOR.factionAmber, lineWidth: 1.8,
+      fill: COLOR.inkDark, stroke: phaseMeta.col, lineWidth: 1.8,
       shadowOffset: 2, shadowColor: 'rgba(18,21,27,0.34)',
     });
-    ctx.fillStyle = COLOR.factionAmber;
+    ctx.fillStyle = phaseMeta.col;
     ctx.fillRect(bx + 2, by + 2, 3, bh - 8);
 
     // Matching 16x16 Agent Emblem
     ctx.fillStyle = COLOR.inkCharcoal;
-    ctx.fillRect(bx + 9, by + 6, 16, 16);
-    drawAgentEmblem(ctx, ag.emblem, bx + 9, by + 6, 16, COLOR.paperLight, COLOR.factionAmber);
+    ctx.fillRect(bx + 8, by + 6, 16, 16);
+    drawAgentEmblem(ctx, ag.emblem, bx + 8, by + 6, 16, COLOR.paperLight, phaseMeta.col);
 
     const sqStr = ag.squadIndex ? `#${ag.squadIndex} ` : '';
-    const whoStr = `${sqStr}${ag.name} · ${ag.weapon}`;
-    P.drawText(ctx, whoStr, bx + 30, by + bh * 0.5 + 0.5, 168, P.font(800, 11, 'sans'), COLOR.textOnDark, 'left', 'middle');
+    P.drawText(ctx, `${sqStr}${ag.name}`, bx + 28, by + bh * 0.5 + 0.5, 86, P.font(800, 11, 'sans'), COLOR.textOnDark, 'left', 'middle');
 
-    const skillSummary = ag.staggered
-      ? '[Q/E] 恢复平衡'
-      : `[Q] ${(ag.deck && ag.deck.slotQ && ag.deck.slotQ.name) || '特攻'}  [E] ${(ag.deck && ag.deck.slotE && ag.deck.slotE.name) || '战技'}`;
-    P.drawText(ctx, skillSummary, bx + 202, by + bh * 0.5 + 0.5, 152, P.font(700, 10, 'sans'), COLOR.factionAmber, 'left', 'middle');
+    // Live Combat Phase Pill
+    const pillX = bx + 116;
+    const pillW = 62;
+    P.drawPlate(ctx, { x: pillX, y: by + 5, w: pillW, h: 18, cut: 3, mode: 'tr', fill: phaseMeta.col });
+    P.drawText(ctx, phaseMeta.text, pillX + pillW * 0.5, by + 14.5, pillW - 4, P.font(800, 9.5, 'sans'), phaseMeta.dark ? COLOR.inkDark : COLOR.textOnDark, 'center', 'middle');
 
-    const targetLabel = ag.targetAgentName ? `目标 ${ag.targetAgentName}` : '点击聚焦';
-    P.drawText(ctx, targetLabel, bx + bw - 10, by + bh * 0.5 + 0.5, 104, P.font(800, 10, 'sans'), ag.targetAgentName ? '#FB7185' : COLOR.textSubOnDark, 'right', 'middle');
+    // Personal Round & Remaining Action Grids
+    const cap = ag.actionCapacity || 3;
+    const rem = ag.actionRemaining ?? cap;
+    P.drawText(ctx, `R${ag.round || 1} ${rem}/${cap}格`, bx + 184, by + bh * 0.5 + 0.5, 58, P.font(800, 9.5, 'mono'), COLOR.textSubOnDark, 'left', 'middle');
+
+    // Skill Slot States (shows Queued ★, Empty 本回合已用 -> 自动普攻, or Skill Name)
+    const qSk = ag.deck && ag.deck.slotQ;
+    const eSk = ag.deck && ag.deck.slotE;
+    let skillSummary = '';
+    if (ag.staggered) {
+      skillSummary = ag.queuedSlot !== null ? '★ 已预约 恢复平衡' : '[Q/E] 恢复平衡';
+    } else if (qSk && qSk.empty && eSk && eSk.empty) {
+      skillSummary = '双槽已用光 · 自动普攻（回合末补齐）';
+    } else {
+      const qTxt = qSk && qSk.empty ? '[Q]已用' : `${ag.queuedSlot === 0 ? '★' : ''}[Q]${(qSk && qSk.name) || '特攻'}`;
+      const eTxt = eSk && eSk.empty ? '[E]已用' : `${ag.queuedSlot === 1 ? '★' : ''}[E]${(eSk && eSk.name) || '战技'}`;
+      skillSummary = `${qTxt}  ${eTxt}`;
+    }
+    P.drawText(ctx, skillSummary, bx + bw - 10, by + bh * 0.5 + 0.5, 212, P.font(700, 10, 'sans'), ag.queuedSlot !== null ? '#FDE047' : COLOR.factionAmber, 'right', 'middle');
     ctx.restore();
   }
   // =========================================================================

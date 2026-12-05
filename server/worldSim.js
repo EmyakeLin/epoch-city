@@ -3481,17 +3481,61 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
 
       const handTypes = actorObj?.hand || ['special', 'tech'];
       const hand = handTypes.map((t, slotIdx) => {
-        const skillObj = ra.broken ? CombatRules.recover : actorObj.kit[t];
+        if (ra.broken) {
+          const skillObj = CombatRules.recover;
+          return {
+            slot: slotIdx,
+            empty: false,
+            name: skillObj.name,
+            category: 'recover',
+            costEnergy: skillObj.cost?.energy || 0,
+            costAmmo: skillObj.cost?.ammo || 0,
+            usable: ra.canUse[slotIdx],
+            isRecover: true,
+          };
+        }
+        if (!t || !actorObj?.kit?.[t]) {
+          return {
+            slot: slotIdx,
+            empty: true,
+            name: null,
+            category: 'empty',
+            costEnergy: 0,
+            costAmmo: 0,
+            usable: false,
+            isRecover: false,
+          };
+        }
+        const skillObj = actorObj.kit[t];
         return {
           slot: slotIdx,
+          empty: false,
           name: skillObj.name,
-          category: ra.broken ? 'recover' : (SLOT_TO_CATEGORY[t] || t),
+          category: SLOT_TO_CATEGORY[t] || t,
           costEnergy: skillObj.cost?.energy || 0,
           costAmmo: skillObj.cost?.ammo || 0,
           usable: ra.canUse[slotIdx],
-          isRecover: ra.broken,
+          isRecover: false,
         };
       });
+
+      // Track live combat phase timing windows for smooth countdown bars on HUD & 3D skill pods!
+      let phaseRemainMs = 0;
+      let phaseTotalMs = 0;
+      if (ra.phase === 'declaring' && ra.declarationReadyAt != null) {
+        phaseRemainMs = Math.max(0, Math.round(ra.declarationReadyAt - simTimeMs));
+      } else if (ra.phase === 'recovery' && ra.readyAt != null) {
+        phaseRemainMs = Math.max(0, Math.round(ra.readyAt - simTimeMs));
+      }
+      if (meta) {
+        const phaseEnd = ra.phase === 'declaring' ? ra.declarationReadyAt : (ra.phase === 'recovery' ? ra.readyAt : 0);
+        if (meta._lastPhase !== ra.phase || meta._lastPhaseEnd !== phaseEnd) {
+          meta._lastPhase = ra.phase;
+          meta._lastPhaseEnd = phaseEnd;
+          meta._phaseTotalMs = Math.max(phaseRemainMs, 1);
+        }
+        phaseTotalMs = phaseRemainMs > 0 ? Math.max(meta._phaseTotalMs || phaseRemainMs, phaseRemainMs) : 0;
+      }
 
       const nextType = actorObj?.next || 'special';
       const nextObj = ra.broken ? CombatRules.recover : actorObj.kit[nextType];
@@ -3552,6 +3596,10 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
         preparedRemainingMs: Math.max(0, Math.round((actorObj?.preparedUntil ?? 0) - simTimeMs)),
         guarding: Boolean(meta?.guarding),
         queuedSlot: ra.queuedSlot ?? null,
+        combatPhase: ra.phase || 'ready',
+        phaseRemainMs,
+        phaseTotalMs,
+        round: ra.round || 1,
         actionRemaining: ra.remaining,
         actionCapacity: ra.capacity,
         statuses: {
@@ -3621,8 +3669,24 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
   function useSlot(factionId, agentId, slot) {
     const check = validateAgentOwnership(factionId, agentId);
     if (!check.ok) return check;
-    const ok = battle.useSlot(agentId, Number(slot));
-    return ok ? { ok: true } : { ok: false, error: '当前无法使用该技能槽位' };
+    const idx = Number(slot);
+    const a = check.actor;
+    if (a.retreated || a.hp <= 0) return { ok: false, error: '代理人已退场' };
+    if (idx !== 0 && idx !== 1) return { ok: false, error: '无效技能槽位' };
+    if (a.queuedSlot !== null) {
+      return {
+        ok: false,
+        error: a.queuedSlot === idx
+          ? '该技能已预约，将在下一动立即出招'
+          : '本动已预约另一技能，等待当前动作出招后可再选',
+      };
+    }
+    if (!a.broken && !a.hand[idx]) {
+      return { ok: false, error: '该技能槽本回合已用光，个人回合结束后自动补齐' };
+    }
+    const ok = battle.useSlot(agentId, idx);
+    if (!ok) return { ok: false, error: '纯能或弹药不足，当前无法预约该技能' };
+    return { ok: true, queued: true, phase: a.phase };
   }
 
   function setTactic(factionId, tacticKey) {

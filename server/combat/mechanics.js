@@ -131,6 +131,14 @@
       actor.pendingDecay = {};
       actor.capacity = actor.baseCapacity;
       actor.remaining = actor.capacity;
+      if (Array.isArray(actor.hand)) {
+        for (let i = 0; i < actor.hand.length; i++) {
+          if (actor.hand[i] === null) {
+            actor.hand[i] = actor.next ?? weighted(r.handDraw,random);
+            actor.next = weighted(r.handDraw,random);
+          }
+        }
+      }
       actor.round++;
       emit("roundEnd",actor,null,{round});
     }

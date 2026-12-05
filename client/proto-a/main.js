@@ -124,12 +124,16 @@ function bootstrap() {
     retreat: 0xe63229,
     deploy: 0x00a372,
   };
-  let activeOpType = null; // null | 'move' | 'prepare' | 'guard' | 'retreat' | 'deploy'
+  let activeOpType = null; // null (default always-on Anchor Action Mode!) | 'move' | 'prepare' | 'guard' | 'retreat' | 'deploy'
   let deployingAgentId = null;
-  let opStep = 0;          // 0: idle, 1: selection / deploy placement, 2: destination pin
-  let moveRadiusMeters = 3.6;
+  let opStep = 0;          // 0: default ambient Anchor Action Mode, 1: explicit selection / deploy placement, 2: destination pin
+  let moveRadiusMeters = 4.2;
   let selectedNonCombatIds = [];
+  let ambientCapturedIds = [];
+  let lastCommandedIds = [];
   const pinnedRosterOpIds = new Set();
+  let pointerOnStage = true;
+  let lastActionPreview = null;
   let guardDragSelectingSpot = false;
   let guardDragSnapshotIds = [];
   let pointerWorld = { x: 0, y: SIM_CONFIG.SIDEWALK_Y, z: 0, buildingId: null, floorIndex: null };
@@ -159,7 +163,7 @@ function bootstrap() {
   const HOLD_INSTANT_CAST_MS = 240;
   const SPACE_HOLD_TRACK_MS = 220;
 
-  function resolveCombatSkillTargetAgentId() {
+  function resolveCombatSkillTargetAgentId(allowProximityFallback = false) {
     const isMyCombatant = (id) => {
       if (!id) return false;
       const ag = agentsById.get(id);
@@ -172,6 +176,22 @@ function bootstrap() {
       return stickyCombatPodAgentId;
     }
     if (isMyCombatant(selectedFocusAgentId)) return selectedFocusAgentId;
+
+    // Proximity fallback on explicit Q/E press: pick friendly in-combat agent nearest to visual cursor anchor!
+    if (allowProximityFallback && myFactionId && latestSnapshot && Array.isArray(latestSnapshot.agents)) {
+      const anchorPt = world.screenToGround(lastPointerClient.x, lastPointerClient.y, { groundPlaneOnly: true });
+      let bestId = null;
+      let bestD = 26;
+      for (const a of latestSnapshot.agents) {
+        if ((a.factionId || a.team) !== myFactionId || !a.alive || a.retreated || !a.inCombat) continue;
+        const d = Math.hypot((a.x ?? 0) - (anchorPt?.x ?? 0), (a.z ?? 0) - (anchorPt?.z ?? 0));
+        if (d < bestD) {
+          bestD = d;
+          bestId = a.id;
+        }
+      }
+      if (bestId) return bestId;
+    }
     return null;
   }
 
@@ -231,19 +251,27 @@ function bootstrap() {
     return serverZones[0];
   }
 
+  function getOpCooldownSec(opType) {
+    const fac = latestSnapshot?.factions?.find((f) => f.id === myFactionId);
+    const cdMs = fac?.opCards?.[opType]?.cooldownMs || 0;
+    return cdMs > 50 ? Math.round((cdMs / 1000) * 10) / 10 : 0;
+  }
+
   function syncOverlayFocus(anchorTrackingOverride = undefined) {
-    const combatActionAgentId = resolveCombatSkillTargetAgentId();
+    const combatActionAgentId = resolveCombatSkillTargetAgentId(false);
+    const activeSel = activeOpType && activeOpType !== 'deploy'
+      ? selectedNonCombatIds
+      : (ambientCapturedIds.length > 0 ? ambientCapturedIds : (selectedFocusAgentId ? [selectedFocusAgentId] : []));
     const ctx = {
       hoveredAgentId: hoveredCardAnchor?.agentId || hovered3DAgentId || null,
       combatActionAgentId,
-      selectedAgentIds: activeOpType && activeOpType !== 'deploy'
-        ? selectedNonCombatIds
-        : (selectedFocusAgentId ? [selectedFocusAgentId] : []),
+      selectedAgentIds: activeSel,
       hoveredBuildingId: hovered3DBuildingId,
       selectedBuildingId: gui?.state?.selectedBuildingId || null,
       activeOpType,
       opStep,
       hoveredCardAnchor,
+      actionPreview: lastActionPreview,
     };
     if (anchorTrackingOverride !== undefined) {
       ctx.anchorTracking = anchorTrackingOverride;
@@ -256,6 +284,97 @@ function bootstrap() {
     return latestSnapshot.agents.filter(
       (a) => (a.factionId || a.team) === myFactionId && a.alive && !a.retreated && !a.inCombat,
     );
+  }
+
+  function getAliveNonCombatSubset(ids) {
+    if (!Array.isArray(ids) || ids.length === 0) return [];
+    const out = [];
+    for (const id of ids) {
+      const a = agentsById.get(id);
+      if (a && (a.factionId || a.team) === myFactionId && a.alive && !a.retreated && !a.inCombat) {
+        out.push(id);
+      }
+    }
+    return out;
+  }
+
+  function refreshAmbientActionCursor() {
+    if (activeOpType || !myFactionId || !pointerOnStage || gui?.isModalOpen?.() || hoveredCardAnchor) {
+      if (!activeOpType) {
+        ambientCapturedIds = [];
+        lastActionPreview = null;
+        world.setRadialCursor({ active: false });
+      }
+      return;
+    }
+
+    // Softly yield ambient Action Aura when cursor is directly over an in-combat agent, 3D skill pod, or 3D zone tactic bar!
+    const overWorldCtrl = Boolean(overlay.hitTestWorldControl(lastPointerClient.x, lastPointerClient.y));
+    const hovAg = hovered3DAgentId ? agentsById.get(hovered3DAgentId) : null;
+    const overCombatant = Boolean(hovAg && !hovAg.retreated && hovAg.inCombat);
+    if (overWorldCtrl || overCombatant) {
+      ambientCapturedIds = [];
+      lastActionPreview = null;
+      world.setRadialCursor({ active: false });
+      world.setSelectedAgents(selectedFocusAgentId ? [selectedFocusAgentId] : []);
+      return;
+    }
+
+    const candidates = getMyNonCombatOnFieldAgents();
+    if (candidates.length === 0) {
+      ambientCapturedIds = [];
+      lastActionPreview = null;
+      world.setRadialCursor({ active: false });
+      return;
+    }
+
+    const gPt = world.screenToGround(lastPointerClient.x, lastPointerClient.y, { groundPlaneOnly: true });
+    pointerWorld = gPt;
+    const effRadius = Math.max(moveRadiusMeters, 1.35);
+    const capturedObjects = [];
+    const capturedIds = [];
+    for (const a of candidates) {
+      const dist = Math.hypot((a.x ?? 0) - gPt.x, (a.z ?? 0) - gPt.z);
+      if (dist <= effRadius) {
+        capturedObjects.push(a);
+        capturedIds.push(a.id);
+      }
+    }
+    ambientCapturedIds = capturedIds;
+
+    const newlyCaptured = world.setRadialCursor({
+      active: true,
+      subtle: capturedIds.length === 0,
+      x: gPt.x,
+      y: gPt.y,
+      z: gPt.z,
+      radius: moveRadiusMeters,
+      colorHex: OP_COLOR_HEX.move,
+      capturedAgents: capturedObjects,
+    });
+    if (newlyCaptured > 0) {
+      audio.playCaptureChime(capturedIds.length);
+    }
+
+    if (capturedIds.length > 0) {
+      world.setSelectedAgents(capturedIds);
+      const cdSec = getOpCooldownSec('move');
+      lastActionPreview = {
+        active: true,
+        isDestination: false,
+        fromAgentIds: capturedIds,
+        targetPos: [gPt.x, SIM_CONFIG.SIDEWALK_Y + 0.04, gPt.z],
+        colorCss: '#38bdf8',
+        glowCss: 'rgba(56, 189, 248, 0.28)',
+        cooldownSec: cdSec,
+        label: cdSec > 0
+          ? `${capturedIds.length}人 · 行动冷却 ${cdSec.toFixed(1)}s`
+          : `行动 ${capturedIds.length}人 · 左键指派  [2战备 3守御 4撤退]`,
+      };
+    } else {
+      world.setSelectedAgents(selectedFocusAgentId ? [selectedFocusAgentId] : []);
+      lastActionPreview = null;
+    }
   }
 
   function updateOpSelectionFromCursor() {
@@ -283,6 +402,7 @@ function bootstrap() {
 
     const newlyCaptured = world.setRadialCursor({
       active: true,
+      subtle: false,
       x: pointerWorld.x,
       y: pointerWorld.y,
       z: pointerWorld.z,
@@ -293,6 +413,19 @@ function bootstrap() {
     if (newlyCaptured > 0) {
       audio.playCaptureChime(selectedNonCombatIds.length);
     }
+    const colCssMap = { move: '#38bdf8', prepare: '#fbbf24', guard: '#34d399', retreat: '#fb7185' };
+    lastActionPreview = selectedNonCombatIds.length > 0
+      ? {
+        active: true,
+        isDestination: false,
+        fromAgentIds: selectedNonCombatIds,
+        targetPos: [pointerWorld.x, SIM_CONFIG.SIDEWALK_Y + 0.04, pointerWorld.z],
+        colorCss: colCssMap[activeOpType] || '#38bdf8',
+        glowCss: 'rgba(56, 189, 248, 0.28)',
+        cooldownSec: getOpCooldownSec(activeOpType),
+        label: `${selectedNonCombatIds.length}人 · R${moveRadiusMeters.toFixed(1)}m`,
+      }
+      : null;
     world.setSelectedAgents(selectedNonCombatIds);
     gui.setOpFlowState(activeOpType, 1, moveRadiusMeters, selectedNonCombatIds);
     syncOverlayFocus();
@@ -304,17 +437,90 @@ function bootstrap() {
     const isDeploy = activeOpType === 'deploy' && Boolean(deployingAgentId);
     if (!isMoveStep2 && !isGuardDrag && !isDeploy) {
       world.setDestinationPreview({ active: false });
+      lastActionPreview = null;
       return;
     }
     const fromIds = isDeploy ? [] : (isGuardDrag ? guardDragSnapshotIds : selectedNonCombatIds);
+
+    // Check if aiming directly at an enemy agent or inside an active skirmish -> Reinforce/Engage visual cue!
+    let destX = pointerWorld.x;
+    let destY = pointerWorld.y;
+    let destZ = pointerWorld.z;
+    let isReinforce = false;
+    let label = '';
+    const pickedEnemy = isMoveStep2 ? world.pickAgentAtScreen(lastPointerClient.x, lastPointerClient.y) : null;
+    const foeAg = pickedEnemy ? agentsById.get(pickedEnemy.agentId) : null;
+    if (foeAg && (foeAg.factionId || foeAg.team) !== myFactionId && foeAg.alive && !foeAg.retreated) {
+      destX = foeAg.x ?? destX;
+      destY = foeAg.y ?? SIM_CONFIG.SIDEWALK_Y;
+      destZ = foeAg.z ?? destZ;
+      isReinforce = true;
+      label = `驰援接敌 · ${fromIds.length}人 → ${foeAg.name}`;
+    } else if (pointerWorld.buildingId) {
+      const b = latestSnapshot?.buildings?.find((x) => x.id === pointerWorld.buildingId);
+      // When hovering a closed building (floorIndex == null), anchor beacon cleanly at ground elevation so arcs never fly 40m to rooftop!
+      if (pointerWorld.floorIndex == null && b) {
+        destX = b.x;
+        destY = SIM_CONFIG.SIDEWALK_Y + 0.04;
+        destZ = b.z;
+      }
+      if (b) {
+        if (isDeploy) {
+          const depAg = agentsById.get(deployingAgentId);
+          label = `部署 ${depAg ? depAg.name : '代理人'} → ${b.name}`;
+        } else if (b.capturable && b.ownerFactionId !== myFactionId && pointerWorld.floorIndex == null) {
+          label = `${isGuardDrag ? '守御' : '行动'} ${fromIds.length}人 → ${b.name} ${(b.controlFloorIndex ?? 0) + 1}F 占领`;
+        } else {
+          const fl = pointerWorld.floorIndex != null ? ` ${pointerWorld.floorIndex + 1}F` : '';
+          label = `${isGuardDrag ? '守御' : '行动'} ${fromIds.length}人 → ${b.name}${fl}`;
+        }
+      }
+    } else {
+      // Check if cursor is inside an active engagement zone -> Reinforce cue!
+      const nearZone = isMoveStep2 && (latestSnapshot?.zones || []).find(
+        (z) => Math.hypot(destX - (z.x ?? 0), destZ - (z.z ?? 0)) <= Math.max(12, z.radius || 12),
+      );
+      if (nearZone) {
+        isReinforce = true;
+        const zName = (nearZone.label || '交战区').replace(/交战区$/, '');
+        label = `驰援 ${nearZone.code || ''} ${zName} · ${fromIds.length}人`.trim();
+      } else if (isDeploy) {
+        const depAg = agentsById.get(deployingAgentId);
+        label = `点击部署 · ${depAg ? depAg.name : '代理人'}`;
+      } else {
+        label = isGuardDrag ? `守御防点 · ${fromIds.length}人` : `行动派驻 · ${fromIds.length}人  (右键取消)`;
+      }
+    }
+
+    const cdSec = isDeploy ? 0 : getOpCooldownSec(isGuardDrag ? 'guard' : 'move');
+    if (cdSec > 0) {
+      label = `${isGuardDrag ? '守御' : '行动'}冷却 ${cdSec.toFixed(1)}s`;
+    }
+
+    const previewColorHex = isReinforce ? 0xe63229 : (OP_COLOR_HEX[activeOpType] || 0x1463f3);
+    const colorCss = isReinforce ? '#fb7185' : (isGuardDrag || isDeploy ? '#34d399' : '#38bdf8');
+    const glowCss = isReinforce
+      ? 'rgba(251, 113, 133, 0.34)'
+      : (isGuardDrag || isDeploy ? 'rgba(52, 211, 153, 0.34)' : 'rgba(56, 189, 248, 0.34)');
+
     world.setDestinationPreview({
       active: true,
-      x: pointerWorld.x,
-      y: pointerWorld.y,
-      z: pointerWorld.z,
-      colorHex: OP_COLOR_HEX[activeOpType] || 0x1463f3,
+      x: destX,
+      y: destY,
+      z: destZ,
+      colorHex: previewColorHex,
       fromAgents: fromIds,
     });
+    lastActionPreview = {
+      active: true,
+      isDestination: !isDeploy,
+      fromAgentIds: fromIds,
+      targetPos: [destX, destY, destZ],
+      colorCss,
+      glowCss,
+      cooldownSec: cdSec,
+      label,
+    };
   }
 
   function cancelOpMode() {
@@ -326,14 +532,17 @@ function bootstrap() {
     pinnedRosterOpIds.clear();
     guardDragSelectingSpot = false;
     guardDragSnapshotIds = [];
+    lastActionPreview = null;
     world.setRadialMode(false);
     world.setRadialCursor({ active: false });
     world.setDestinationPreview({ active: false });
-    world.setSelectedAgents([]);
+    world.setSelectedAgents(selectedFocusAgentId ? [selectedFocusAgentId] : []);
     gui.setOpFlowState(null, 0, moveRadiusMeters, []);
     gui.setDeployMode(null);
     hovered3DBuildingId = null;
     world.setHoveredBuilding(null);
+    // Seamlessly return to default always-on Anchor Action Mode!
+    refreshAmbientActionCursor();
     syncOverlayFocus();
   }
 
@@ -371,6 +580,7 @@ function bootstrap() {
     }
     if (activeOpType === 'move') {
       selectedNonCombatIds = ids;
+      lastCommandedIds = ids.slice();
       opStep = 2;
       world.setRadialCursor({ active: false });
       world.setRadialMode(false);
@@ -382,6 +592,55 @@ function bootstrap() {
       syncOverlayFocus();
       audio.playClick();
     }
+  }
+
+  function enterDestinationPinWithIds(ids) {
+    if (!Array.isArray(ids) || ids.length === 0) return;
+    activeOpType = 'move';
+    deployingAgentId = null;
+    opStep = 2;
+    selectedNonCombatIds = ids.slice();
+    lastCommandedIds = ids.slice();
+    ambientCapturedIds = [];
+    world.setRadialCursor({ active: false });
+    world.setRadialMode(false);
+    pointerWorld = world.screenToGround(lastPointerClient.x, lastPointerClient.y);
+    hovered3DBuildingId = pointerWorld?.buildingId || null;
+    world.setHoveredBuilding(hovered3DBuildingId);
+    world.setSelectedAgents(selectedNonCombatIds);
+    updateDestinationPreviewFromCursor();
+    gui.setOpFlowState('move', 2, moveRadiusMeters, selectedNonCombatIds);
+    syncOverlayFocus();
+    audio.playClick();
+  }
+
+  function applyZoneTacticWithFeedback(zoneId, mode) {
+    if (!myFactionId) {
+      gui.showToast('请先点击左上角接管阵营', 'warn');
+      audio.playError();
+      return;
+    }
+    const metaMap = {
+      press: { label: '强压', colorHex: 0xe63229 },
+      hold: { label: '持衡', colorHex: 0x1463f3 },
+      disengage: { label: '撤离', colorHex: 0x00a372 },
+    };
+    const tm = metaMap[mode] || metaMap.hold;
+    const zone = (latestSnapshot?.zones || []).find((z) => z.id === zoneId) || null;
+    if (zone && zone.id && zone.id !== '__global__') {
+      net.setZoneTactic(zone.id, mode);
+      gui.setActiveZoneById(zone.id, mode);
+      if (typeof zone.x === 'number' && typeof zone.z === 'number') {
+        world.spawnShockwave({ x: zone.x, y: 0.32, z: zone.z, colorHex: tm.colorHex, startR: 1.4, endR: 9.5, duration: 0.45 });
+      }
+      const zName = (zone.label || '交战区').replace(/交战区$/, '');
+      gui.showToast(`${zone.code || '战区'} ${zName} → ${tm.label}`, 'info');
+    } else {
+      net.setTactic(myFactionId, mode);
+      gui.setActiveZoneById('__global__', mode);
+      gui.showToast(`全局交锋姿态 → ${tm.label}`, 'info');
+    }
+    audio.playClick();
   }
 
   function startDeployMode(agentId) {
@@ -463,6 +722,17 @@ function bootstrap() {
     const ag = agentsById.get(agentId);
     if (!ag || (ag.factionId || ag.team) !== myFactionId) return;
     const slot = ag.hand?.[slotIndex];
+    if (slot && !ag.staggered && (slot.empty || slot.category === 'empty')) {
+      gui.showToast(`${ag.name} 该技能槽本回合已用光，回合末自动补齐（余下自动普攻）`, 'warn');
+      audio.playError();
+      return;
+    }
+    if (ag.queuedSlot !== null && ag.queuedSlot !== undefined) {
+      const qName = ag.hand?.[ag.queuedSlot]?.name || (ag.queuedSlot === 0 ? 'Q' : 'E');
+      gui.showToast(`${ag.name} 已预约 [${qName}]，将在当前阶段结束立即出招`, 'info');
+      audio.playClick();
+      return;
+    }
     if (slot && !ag.staggered && slot.usable === false) {
       gui.showToast(`${ag.name} 纯能或弹药不足`, 'warn');
       audio.playError();
@@ -472,6 +742,17 @@ function bootstrap() {
     overlay.flashWorldSkill(agentId, slotIndex);
     net.useSlot(agentId, slotIndex);
     audio.playSkillCast(slotIndex);
+    const phaseLabelMap = {
+      ready: '立即出招',
+      declaring: '声明读秒中·即将出招',
+      clash: '拼点交锋中·下一动出招',
+      attacking: '攻击结算中·下一动出招',
+      recovery: '战后等待中·结束即出招',
+      resting: '准备出招',
+    };
+    const skLabel = ag.staggered ? '恢复平衡' : (slot?.name || (slotIndex === 0 ? 'Q技能' : 'E技能'));
+    const phText = phaseLabelMap[ag.combatPhase] || '已预约';
+    gui.showToast(`${ag.name} [${slotIndex === 0 ? 'Q' : 'E'}] ${skLabel} · ${phText}`, 'safe');
   }
 
   function tryCollectDropAt(worldPt) {
@@ -529,6 +810,7 @@ function bootstrap() {
 
   function handleStagePointer(type, e) {
     if (type === 'pointermove') {
+      pointerOnStage = true;
       lastPointerClient = { x: e.clientX, y: e.clientY };
       overlay.setPointerScreenPos(e.clientX, e.clientY);
 
@@ -572,20 +854,21 @@ function bootstrap() {
         gui.setExternalHoveredAgent(null);
         syncOverlayFocus();
       } else {
-        // Check sticky 3D floating Q/E combat skill pod first so hovering directly onto buttons stays rock-steady!
+        // Default state = Always-On Anchor Action Mode + Instant Combat Controls!
         const nowMs = performance.now();
-        const podHit = overlay.hitTestSkillPod(e.clientX, e.clientY);
-        if (podHit) {
-          stickyCombatPodAgentId = podHit.agentId;
+        const worldCtrl = overlay.hitTestWorldControl(e.clientX, e.clientY);
+        if (worldCtrl && (worldCtrl.kind === 'skill' || worldCtrl.kind === 'pod')) {
+          stickyCombatPodAgentId = worldCtrl.agentId;
           stickyCombatPodUntilMs = nowMs + 260;
-          hovered3DAgentId = podHit.agentId;
+          hovered3DAgentId = worldCtrl.agentId;
           hovered3DBuildingId = null;
-          world.setHoveredAgent(podHit.agentId);
+          world.setHoveredAgent(worldCtrl.agentId);
           world.setHoveredBuilding(null);
-          gui.setExternalHoveredAgent(podHit.agentId);
-          syncOverlayFocus();
-        } else if (nowMs - lastHoverPickMs >= 40) {
-          // Throttled 3D world hover reticle & building perimeter outline (max 25Hz for zero overhead!)
+          gui.setExternalHoveredAgent(worldCtrl.agentId);
+        } else if (worldCtrl && worldCtrl.kind === 'zoneTactic') {
+          hovered3DBuildingId = null;
+          world.setHoveredBuilding(null);
+        } else if (nowMs - lastHoverPickMs >= 36) {
           lastHoverPickMs = nowMs;
           const picked = world.pickAgentAtScreen(e.clientX, e.clientY);
           if (picked) {
@@ -607,8 +890,9 @@ function bootstrap() {
             hovered3DBuildingId = gHit?.buildingId || null;
             world.setHoveredBuilding(hovered3DBuildingId);
           }
-          syncOverlayFocus();
         }
+        refreshAmbientActionCursor();
+        syncOverlayFocus();
       }
       world.handlePointerMove(e);
       return;
@@ -617,10 +901,15 @@ function bootstrap() {
     if (type === 'pointerdown') {
       overlay.setPointerScreenPos(e.clientX, e.clientY);
       if (e.button === 0 && !activeOpType) {
-        const podHit = overlay.hitTestSkillPod(e.clientX, e.clientY);
-        if (podHit && podHit.kind === 'skill') {
+        const worldCtrl = overlay.hitTestWorldControl(e.clientX, e.clientY);
+        if (worldCtrl && worldCtrl.kind === 'skill') {
           consumedSkillPodDown = true;
-          triggerUseSlot(podHit.agentId, podHit.slotIndex);
+          triggerUseSlot(worldCtrl.agentId, worldCtrl.slotIndex);
+          return;
+        }
+        if (worldCtrl && worldCtrl.kind === 'zoneTactic') {
+          consumedSkillPodDown = true;
+          applyZoneTacticWithFeedback(worldCtrl.zoneId, worldCtrl.mode);
           return;
         }
       }
@@ -659,23 +948,27 @@ function bootstrap() {
           } else {
             const gHit = world.screenToGround(e.clientX, e.clientY);
             if (!tryCollectDropAt(gHit)) {
-              // Cursor-Anchor One-Tap Right-Click Dispatch for currently selected non-combat agent!
-              const selAg = selectedFocusAgentId ? agentsById.get(selectedFocusAgentId) : null;
-              if (myFactionId && selAg && (selAg.factionId || selAg.team) === myFactionId && selAg.alive && !selAg.retreated && !selAg.inCombat) {
-                const target = {
-                  x: gHit.x,
-                  y: gHit.y,
-                  z: gHit.z,
-                  buildingId: gHit.buildingId || null,
-                  floorIndex: gHit.floorIndex ?? null,
-                };
-                net.castOperation('move', [selAg.id], target);
-                world.setMoveMarker(selAg.id, target);
-                world.spawnOperationConfirmBurst('move', [selAg.id], target);
+              // One-Tap Right-Click Redirect for last-commanded or selected non-combat squad!
+              let quickIds = getAliveNonCombatSubset(lastCommandedIds);
+              if (quickIds.length === 0 && selectedFocusAgentId) {
+                quickIds = getAliveNonCombatSubset([selectedFocusAgentId]);
+              }
+              if (myFactionId && quickIds.length > 0) {
+                const pickedEnemy = world.pickAgentAtScreen(e.clientX, e.clientY);
+                const foe = pickedEnemy ? agentsById.get(pickedEnemy.agentId) : null;
+                const isFoe = Boolean(foe && (foe.factionId || foe.team) !== myFactionId && foe.alive && !foe.retreated);
+                const target = isFoe
+                  ? { x: foe.x, y: foe.y, z: foe.z, buildingId: foe.buildingId || null, floorIndex: foe.floorIndex ?? null }
+                  : { x: gHit.x, y: gHit.y, z: gHit.z, buildingId: gHit.buildingId || null, floorIndex: gHit.floorIndex ?? null };
+                net.castOperation('move', quickIds, target);
+                for (const id of quickIds) world.setMoveMarker(id, target);
+                world.spawnOperationConfirmBurst('move', quickIds, target);
                 audio.playOrderConfirm();
                 const b = target.buildingId ? latestSnapshot?.buildings?.find((x) => x.id === target.buildingId) : null;
-                if (b && b.capturable && b.ownerFactionId !== myFactionId && target.floorIndex == null) {
-                  gui.showToast(`${selAg.name} 前往 ${b.name} ${(b.controlFloorIndex ?? 0) + 1}F 占领`, 'safe');
+                if (isFoe) {
+                  gui.showToast(`驰援接敌 · ${quickIds.length}人 → ${foe.name}`, 'safe');
+                } else if (b && b.capturable && b.ownerFactionId !== myFactionId && target.floorIndex == null) {
+                  gui.showToast(`派驻 ${quickIds.length}人 → ${b.name} ${(b.controlFloorIndex ?? 0) + 1}F 占领`, 'safe');
                 }
               }
             }
@@ -716,14 +1009,30 @@ function bootstrap() {
           return;
         }
 
-        world.handlePointerUp(e);
-
         if (!activeOpType) {
           if (moved < 6) {
+            // Priority 1: Clicking a fighting friendly 3D agent pins them & keeps their Q/E skill pod open!
+            const picked = world.pickAgentAtScreen(e.clientX, e.clientY);
+            const pickedAg = picked ? agentsById.get(picked.agentId) : null;
+            if (pickedAg && (pickedAg.factionId || pickedAg.team) === myFactionId && pickedAg.alive && !pickedAg.retreated && pickedAg.inCombat) {
+              world.handlePointerUp(e);
+              return;
+            }
+            // Priority 2: Default Always-On Anchor Action Mode — clean click locks captured non-combat squad straight into Destination Pin!
+            refreshAmbientActionCursor();
+            if (ambientCapturedIds.length > 0) {
+              world.handlePointerCancel();
+              enterDestinationPinWithIds(ambientCapturedIds);
+              return;
+            }
+            world.handlePointerUp(e);
             tryCollectDropAt(world.screenToGround(e.clientX, e.clientY));
+          } else {
+            world.handlePointerUp(e);
           }
           return;
         }
+        world.handlePointerUp(e);
         // Dragging >= 6px panned the camera smoothly — do NOT accidentally trigger click confirmation!
         if (moved >= 6) return;
 
@@ -753,14 +1062,14 @@ function bootstrap() {
         }
 
         if (opStep === 2 && activeOpType === 'move') {
+          const pickedEnemy = world.pickAgentAtScreen(e.clientX, e.clientY);
+          const foe = pickedEnemy ? agentsById.get(pickedEnemy.agentId) : null;
+          const isFoe = Boolean(foe && (foe.factionId || foe.team) !== myFactionId && foe.alive && !foe.retreated);
           const hit = world.screenToGround(e.clientX, e.clientY);
-          const target = {
-            x: hit.x,
-            y: hit.y,
-            z: hit.z,
-            buildingId: hit.buildingId || null,
-            floorIndex: hit.floorIndex ?? null,
-          };
+          const target = isFoe
+            ? { x: foe.x, y: foe.y, z: foe.z, buildingId: foe.buildingId || null, floorIndex: foe.floorIndex ?? null }
+            : { x: hit.x, y: hit.y, z: hit.z, buildingId: hit.buildingId || null, floorIndex: hit.floorIndex ?? null };
+          lastCommandedIds = selectedNonCombatIds.slice();
           net.castOperation('move', selectedNonCombatIds, target);
           for (const id of selectedNonCombatIds) {
             world.setMoveMarker(id, target);
@@ -785,6 +1094,17 @@ function bootstrap() {
       return;
     }
     if (type === 'wheel') {
+      // Shift + Wheel (or Wheel while holding 1/2/3/4) smoothly resizes the Anchor Action Field radius!
+      if ((e.shiftKey || heldOpKey) && (!activeOpType || opStep === 1)) {
+        const factor = e.deltaY < 0 ? 1.15 : 0.87;
+        moveRadiusMeters = Math.max(1.4, Math.min(22, Math.round(moveRadiusMeters * factor * 10) / 10));
+        if (activeOpType && opStep === 1) updateOpSelectionFromCursor();
+        else {
+          refreshAmbientActionCursor();
+          syncOverlayFocus();
+        }
+        return;
+      }
       // Alt + Wheel over any 3D building steps its cutaway floor right at the visual anchor!
       if (e.altKey && !activeOpType) {
         const gHit = world.screenToGround(e.clientX, e.clientY);
@@ -891,14 +1211,16 @@ function bootstrap() {
       world.syncSnapshot(snapshot, events);
       overlay.syncSnapshot(snapshot, events);
       gui.syncFromServer(snapshot, { myFactionId, connected });
-      syncOverlayFocus();
       autoClaimNearbyDrops(snapshot);
 
       if (activeOpType && activeOpType !== 'deploy' && opStep === 1) {
         updateOpSelectionFromCursor();
       } else if (activeOpType === 'deploy' || opStep === 2 || guardDragSelectingSpot) {
         updateDestinationPreviewFromCursor();
+      } else {
+        refreshAmbientActionCursor();
       }
+      syncOverlayFocus();
       if (Array.isArray(events)) {
         for (const ev of events) {
           if (!ev) continue;
@@ -935,8 +1257,8 @@ function bootstrap() {
     rosterOpen: true,
     onStagePointer: handleStagePointer,
     getStageCursor: () => {
-      const podHit = overlay.hitTestSkillPod(lastPointerClient.x, lastPointerClient.y);
-      if (podHit && podHit.kind === 'skill') return 'pointer';
+      const worldCtrl = overlay.hitTestWorldControl(lastPointerClient.x, lastPointerClient.y);
+      if (worldCtrl && (worldCtrl.kind === 'skill' || worldCtrl.kind === 'zoneTactic')) return 'pointer';
       return world.getCursorStyle();
     },
     onCastSkill: (agentId, slotIdx) => triggerUseSlot(agentId, slotIdx),
@@ -944,6 +1266,10 @@ function bootstrap() {
     onHoverAgent: (agentId, anchorInfo) => {
       world.setBeaconAgent(agentId);
       hoveredCardAnchor = (agentId && anchorInfo) ? { ...anchorInfo, agentId } : null;
+      if (hoveredCardAnchor) {
+        pointerOnStage = false;
+        refreshAmbientActionCursor();
+      }
       syncOverlayFocus();
     },
     onToggleRosterOpAgent: (agentId) => {
@@ -1155,9 +1481,9 @@ function bootstrap() {
       return;
     }
 
-    // Q / E: Instant skill trigger for hovered 3D combatant, selected combatant, or hovered 5x3 Combat Matrix tile
+    // Q / E: Instant skill trigger for hovered 3D combatant, selected combatant, Combat Matrix tile, or nearest fighting ally!
     if ((key === 'q' || key === 'e') && !evt.repeat) {
-      const combatAgId = resolveCombatSkillTargetAgentId();
+      const combatAgId = resolveCombatSkillTargetAgentId(true);
       if (combatAgId) {
         triggerUseSlot(combatAgId, key === 'q' ? 0 : 1);
       }
@@ -1166,27 +1492,9 @@ function bootstrap() {
 
     // Z / X / C: Instant Anchor Engagement-Zone Tactic (强压 / 持衡 / 撤离)
     if (TACTIC_KEY_MAP[key] && !evt.repeat) {
-      if (!myFactionId) {
-        gui.showToast('请先点击左上角接管阵营', 'warn');
-        audio.playError();
-        return;
-      }
       const tm = TACTIC_KEY_MAP[key];
       const zone = findAnchorEngagementZone();
-      if (zone && zone.id && zone.id !== '__global__') {
-        net.setZoneTactic(zone.id, tm.mode);
-        gui.setActiveZoneById(zone.id, tm.mode);
-        if (typeof zone.x === 'number' && typeof zone.z === 'number') {
-          world.spawnShockwave({ x: zone.x, y: 0.32, z: zone.z, colorHex: tm.colorHex, startR: 1.4, endR: 9.5, duration: 0.45 });
-        }
-        const zName = (zone.label || zone.name || '交战区').replace(/交战区$/, '');
-        gui.showToast(`${zone.code || '战区'} ${zName} → ${tm.label}`, 'info');
-      } else {
-        net.setTactic(myFactionId, tm.mode);
-        gui.setActiveZoneById('__global__', tm.mode);
-        gui.showToast(`全局交锋姿态 → ${tm.label}`, 'info');
-      }
-      audio.playClick();
+      applyZoneTacticWithFeedback(zone?.id || '__global__', tm.mode);
       return;
     }
 
@@ -1210,9 +1518,43 @@ function bootstrap() {
       return;
     }
 
-    // 1 / 2 / 3 / 4: Smart Dual-Mode (Tap -> Toggle Radial Anchor Aura; Hold >=240ms -> Release to Cast/Lock!)
+    // 1 / 2 / 3 / 4: Instant 1-Key Execution on Default Ambient Anchor Squad, OR Smart Dual-Mode Selection!
     if (OP_KEY_MAP[key] && !evt.repeat) {
       const opId = OP_KEY_MAP[key];
+      if (!activeOpType) {
+        refreshAmbientActionCursor();
+        if (ambientCapturedIds.length > 0) {
+          const ids = ambientCapturedIds.slice();
+          if (opId === 'move') {
+            enterDestinationPinWithIds(ids);
+            return;
+          }
+          if (opId === 'prepare') {
+            net.castOperation('prepare', ids, {});
+            world.spawnOperationConfirmBurst('prepare', ids);
+            audio.playOrderConfirm();
+            gui.showToast(`战备 · ${ids.length}名代理人`, 'safe');
+            return;
+          }
+          if (opId === 'retreat') {
+            net.castOperation('retreat', ids, {});
+            world.spawnOperationConfirmBurst('retreat', ids);
+            audio.playOrderConfirm();
+            gui.showToast(`撤退 · ${ids.length}名代理人`, 'safe');
+            return;
+          }
+          if (opId === 'guard') {
+            // Instant guard in place on tap, OR hold 3 to designate defense spot on release!
+            heldOpKey = { key, opId: 'guard_instant', downAtMs: performance.now(), wasAlreadyActive: false, instantIds: ids };
+            return;
+          }
+        }
+      }
+      if (opId === 'move' && activeOpType === 'move' && opStep === 2) {
+        cancelOpMode();
+        audio.playClick();
+        return;
+      }
       const wasAlreadyActive = activeOpType === opId && opStep === 1;
       heldOpKey = { key, opId, downAtMs: performance.now(), wasAlreadyActive };
       if (!wasAlreadyActive) {
@@ -1239,9 +1581,26 @@ function bootstrap() {
     }
 
     if (heldOpKey && heldOpKey.key === key) {
-      const { opId, downAtMs, wasAlreadyActive } = heldOpKey;
+      const { opId, downAtMs, wasAlreadyActive, instantIds } = heldOpKey;
       heldOpKey = null;
       const heldMs = performance.now() - downAtMs;
+      if (opId === 'guard_instant' && Array.isArray(instantIds) && instantIds.length > 0) {
+        if (heldMs >= HOLD_INSTANT_CAST_MS) {
+          const hit = world.screenToGround(lastPointerClient.x, lastPointerClient.y);
+          const target = { x: hit.x, y: hit.y, z: hit.z, buildingId: hit.buildingId || null, floorIndex: hit.floorIndex ?? null };
+          net.castOperation('guard', instantIds, target);
+          for (const id of instantIds) world.setMoveMarker(id, target);
+          world.spawnOperationConfirmBurst('guard', instantIds, target);
+          audio.playOrderConfirm();
+          gui.showToast(`守御 · ${instantIds.length}名代理人进驻防御点`, 'safe');
+        } else {
+          net.castOperation('guard', instantIds, {});
+          world.spawnOperationConfirmBurst('guard', instantIds);
+          audio.playOrderConfirm();
+          gui.showToast(`守御 · ${instantIds.length}名代理人就地固守`, 'safe');
+        }
+        return;
+      }
       if (wasAlreadyActive && heldMs < HOLD_INSTANT_CAST_MS) {
         cancelOpMode();
         audio.playClick();

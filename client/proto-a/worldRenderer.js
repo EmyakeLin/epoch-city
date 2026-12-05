@@ -1418,7 +1418,7 @@ export class WorldRenderer {
     this._updateCursorStyle();
   }
 
-  setRadialCursor({ active = false, x = 0, y = null, z = 0, radius = 3.6, colorHex = 0x1463f3, capturedAgents = [] } = {}) {
+  setRadialCursor({ active = false, subtle = false, x = 0, y = null, z = 0, radius = 3.6, colorHex = 0x1463f3, capturedAgents = [] } = {}) {
     this._radialState.active = Boolean(active);
     this._radialState.x = Number(x) || 0;
     this._radialState.z = Number(z) || 0;
@@ -1434,6 +1434,7 @@ export class WorldRenderer {
     if (this.tacticalFX) {
       return this.tacticalFX.setSelectionField({
         active: this._radialState.active,
+        subtle,
         x: this._radialState.x,
         y: this._radialState.y,
         z: this._radialState.z,

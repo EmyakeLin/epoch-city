@@ -108,18 +108,21 @@
     }
     const tactic = a => tactics[teams.get(a.team)];
     const duration = (key,a) => Math.max(1,rule.query(key,{self:a,mobility:rule.mobility(a),tactic:tactic(a),prepared:time<a.preparedUntil}));
-    const afford = (a,s) => a.energy >= (s.cost?.energy || 0) && a.ammo >= (s.cost?.ammo || 0);
-    const shown = (a,t) => a.broken ? recover : a.kit[t];
+    const afford = (a,s) => Boolean(s) && a.energy >= (s.cost?.energy || 0) && a.ammo >= (s.cost?.ammo || 0);
+    const shown = (a,t) => a.broken ? recover : (t ? a.kit[t] : null);
     function canUse(a,i) {
-      return !!a && !ended && alive(a) && (a.canInitiate || a.canRespond) && (i === 0 || i === 1)
-        && a.queuedSlot === null && afford(a,shown(a,a.hand[i]));
+      if (!a || ended || !alive(a) || !(a.canInitiate || a.canRespond) || (i !== 0 && i !== 1) || a.queuedSlot !== null) {
+        return false;
+      }
+      const s = shown(a,a.hand[i]);
+      return Boolean(s && afford(a,s));
     }
     const autoSkill = (a,type) => a.broken && type === "basic1" ? recover : a.kit[type];
     const availableAuto = a => r.autoDraw.filter(([type]) => afford(a,autoSkill(a,type)));
     function chooseSkill(a) {
       if (a.queuedSlot !== null) {
         const s = shown(a,a.hand[a.queuedSlot]);
-        if (afford(a,s)) return {skill:s,slot:a.queuedSlot};
+        if (s && afford(a,s)) return {skill:s,slot:a.queuedSlot};
       }
       const allowed = availableAuto(a);
       if (!allowed.length) return null;
@@ -139,7 +142,8 @@
       a.energy -= skill.cost?.energy || 0;
       a.ammo -= skill.cost?.ammo || 0;
       if (slot !== null) {
-        if (skill !== recover) {a.hand[slot] = a.next; a.next = handDraw();}
+        // Manual skill slot becomes spent (null) for the remainder of THIS personal round; refilled at roundEnd!
+        if (skill !== recover) { a.hand[slot] = null; }
         a.queuedSlot = null;
       }
       a.decl = null;a.scout=null;
@@ -324,6 +328,12 @@
       a.nextWaitFactor = 1; a.nextDeclareFactor = 1;
       a.phase = "ready"; a.readyAt = time; a.rest = null; a.statuses = {}; a.pendingDecay = {};
       a.capacity = a.baseCapacity; a.remaining = a.capacity; a.round = 1;
+      for (let i = 0; i < a.hand.length; i++) {
+        if (a.hand[i] === null) {
+          a.hand[i] = a.next ?? handDraw();
+          a.next = handDraw();
+        }
+      }
       a.energy += supply.energy ?? 0; a.ammo += supply.ammo ?? 0;
       ended = false; winner = null;
       emit("deploy",a); wake(); return true;
@@ -341,8 +351,8 @@
       return {time,ended,winner,drops:drops.map(d=>({...d,...(d.position?{position:{...d.position}}:{})})),actors:actors.map(a => ({
         id:a.id,name:a.name,team:a.team,station:a.station,position:movement.position(a,time),heading:{...a.body.heading},
         hp:a.hp,maxHp:a.maxHp,balance:a.balance,maxBalance:a.maxBalance,
-        inCombat:a.inCombat,encounters:a.encounters,phase:a.phase,slots:a.hand.map(t=>shown(a,t).name),slotTypes:a.hand.map(t=>shown(a,t).type),
-        nextSkill:shown(a,a.next).name,nextType:shown(a,a.next).type,queuedSlot:a.queuedSlot,canUse:[canUse(a,0),canUse(a,1)],
+        inCombat:a.inCombat,encounters:a.encounters,phase:a.phase,slots:a.hand.map(t=>shown(a,t)?.name ?? null),slotTypes:a.hand.map(t=>shown(a,t)?.type ?? null),
+        nextSkill:shown(a,a.next)?.name ?? null,nextType:shown(a,a.next)?.type ?? null,queuedSlot:a.queuedSlot,canUse:[canUse(a,0),canUse(a,1)],
         energy:a.energy,ammo:a.ammo,round:a.round,remaining:a.remaining,capacity:a.capacity,
         statuses:{...a.statuses},pendingDecay:{...a.pendingDecay},broken:a.broken,shockLocked:a.shockLocked,
         retreated:a.retreated,tactic:teams.get(a.team),exchange:a.exchange,declaredTarget:a.decl?.targetId ?? null,

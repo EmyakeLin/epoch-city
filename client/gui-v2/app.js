@@ -46,11 +46,14 @@
   ];
 
   function mapServerSkill(sk, archetypeId) {
-    if (!sk) return { tier: 'special', iconId: 1, name: '特攻', pureCost: 0, ammoCost: 0, usable: false };
+    if (!sk || sk.empty || sk.category === 'empty') {
+      return { empty: true, tier: 'empty', iconId: 'empty', name: null, pureCost: 0, ammoCost: 0, usable: false };
+    }
     const tier = sk.isRecover || sk.category === 'recover' ? 'recover' : (sk.category || 'special');
     const iconTable = ARCHETYPE_SKILL_ICONS[archetypeId] || ARCHETYPE_SKILL_ICONS.katana_duelist;
     const iconId = tier === 'recover' ? 'recover' : (iconTable[tier] || 1);
     return {
+      empty: false,
       tier,
       iconId,
       name: sk.name || tier,
@@ -1057,6 +1060,13 @@
           ],
           statuses: statuses.slice(0, 12),
           deck,
+          queuedSlot: sa.queuedSlot ?? null,
+          combatPhase: sa.combatPhase || (sa.inCombat ? 'ready' : 'resting'),
+          phaseRemainMs: Number(sa.phaseRemainMs) || 0,
+          phaseTotalMs: Number(sa.phaseTotalMs) || 0,
+          round: Number(sa.round) || 1,
+          actionRemaining: typeof sa.actionRemaining === 'number' ? sa.actionRemaining : 3,
+          actionCapacity: typeof sa.actionCapacity === 'number' ? sa.actionCapacity : 3,
           staggered: Boolean(sa.staggered),
           redeployReady,
           redeployRemain,

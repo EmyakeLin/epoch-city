@@ -190,10 +190,24 @@ test("同一代理人撤退并在原定命中帧前重部署，旧声明和旧�
     s.advance(500);assert.ok(stream(s,"hit").some(e=>e.time>30));
   }
 });
-test("资源于真正出招实付；未生效声明不换牌，下一张只补使用位置",()=>{
+test("资源于真正出招实付；未生效声明不换牌，已用槽本回合置空并在个人回合结束补齐（用光后自动普攻）",()=>{
   const s=lab({lskill:{cost:{energy:4,ammo:1}}});assert.ok(s.useSlot("a",1));assert.equal(s.useSlot("a",0),false);
   s.advance(9);assert.equal(unit(s).energy,32);s.advance(1);assert.equal(unit(s).energy,28);assert.equal(unit(s).ammo,7);
-  assert.deepEqual(unit(s).slots,["tech","special"]);assert.equal(first(s,"skill").skillType,"ultimate");
+  // 出招后 slot 1 在本回合置空，绝不中途立即补牌
+  assert.deepEqual(unit(s).slots,["tech",null]);assert.equal(s.useSlot("a",1),false);assert.equal(first(s,"skill").skillType,"ultimate");
+  // 预约 slot 0 并推进至第二动真正出招：两槽均空后，本回合第 3 行动格只能自动普攻，直至个人回合结束（roundEnd）统一补齐！
+  assert.ok(s.useSlot("a",0));
+  while(unit(s).slots[0]!==null && unit(s).round===1) s.advance(10);
+  assert.equal(unit(s).round,1,"Second action should still be inside round 1");
+  assert.deepEqual(unit(s).slots,[null,null]);
+  assert.equal(s.useSlot("a",0),false);assert.equal(s.useSlot("a",1),false);
+  // 推进完成第 3 行动格（自动普攻）并结算个人回合结束 -> 两空槽自动补满！
+  const skillsBeforeAuto=stream(s,"skill").length;
+  while(unit(s).round===1) s.advance(10);
+  assert.equal(unit(s).round,2,"Expected personal round 1 to complete into round 2");
+  const thirdSkill=stream(s,"skill")[skillsBeforeAuto];
+  assert.equal(thirdSkill.slot,null,"3rd action grid after spending both manual slots must auto-attack");
+  assert.ok(unit(s).slots[0]!==null && unit(s).slots[1]!==null,"Empty skill slots must refill at personal roundEnd");
   const canceled=lab({lskill:{cost:{energy:4}}});canceled.useSlot("a",1);canceled.advance(9);canceled.withdraw("b");
   canceled.advance(20);assert.equal(unit(canceled).energy,32);assert.deepEqual(unit(canceled).slots,["tech","ultimate"]);
   const empty=lab({a:{energy:0},lskill:{cost:{energy:2}}});assert.equal(empty.useSlot("a",0),false);

@@ -639,7 +639,7 @@ export class TacticalFXEngine {
     this._shakeOffset = new THREE.Vector3();
 
     // Spring-damped 3D Selection Field state
-    this._selTarget = { active: false, x: 0, y: GROUND_FX_Y, z: 0, radius: 3.6, colorHex: 0x1463f3, capturedCount: 0 };
+    this._selTarget = { active: false, subtle: false, x: 0, y: GROUND_FX_Y, z: 0, radius: 3.6, colorHex: 0x1463f3, capturedCount: 0 };
     this._selPos = new THREE.Vector3(0, GROUND_FX_Y, 0);
     this._selRadius = 0.01;
     this._selRadiusVel = 0;
@@ -908,9 +908,10 @@ export class TacticalFXEngine {
 
   // ---- PUBLIC API CALLED BY WORLDRENDERER / MAIN.JS ----
 
-  setSelectionField({ active = false, x = 0, y = GROUND_FX_Y, z = 0, radius = 3.6, colorHex = 0x1463f3, capturedAgents = [] } = {}) {
+  setSelectionField({ active = false, subtle = false, x = 0, y = GROUND_FX_Y, z = 0, radius = 3.6, colorHex = 0x1463f3, capturedAgents = [] } = {}) {
     const wasActive = this._selTarget.active;
     this._selTarget.active = Boolean(active);
+    this._selTarget.subtle = Boolean(subtle);
     this._selTarget.x = Number(x) || 0;
     this._selTarget.y = Math.max(GROUND_FX_Y, (Number(y) || GROUND_FX_Y) + 0.018);
     this._selTarget.z = Number(z) || 0;
@@ -1104,9 +1105,11 @@ export class TacticalFXEngine {
       this._selOuterMat.color.setHex(this._selTarget.colorHex);
       this._selFillMat.color.setHex(this._selTarget.colorHex);
       this._selAccentMat.color.setHex(this._selTarget.colorHex);
-      this._selOuterMat.opacity = 0.94 * this._selOpenT;
-      this._selFillMat.opacity = (0.36 + Math.sin(this._elapsed * 4.5) * 0.06) * this._selOpenT;
-      this._selAccentMat.opacity = 0.85 * this._selOpenT;
+      const subtleMul = this._selTarget.subtle && this._selTarget.capturedCount === 0 ? 0.52 : 1.0;
+      const fillSubtleMul = this._selTarget.subtle && this._selTarget.capturedCount === 0 ? 0.36 : 1.0;
+      this._selOuterMat.opacity = 0.94 * this._selOpenT * subtleMul;
+      this._selFillMat.opacity = (0.36 + Math.sin(this._elapsed * 4.5) * 0.06) * this._selOpenT * fillSubtleMul;
+      this._selAccentMat.opacity = 0.85 * this._selOpenT * subtleMul;
 
       // Dual counter-rotating tactical rings
       this._selField.outerArcs.rotation.y = this._elapsed * 0.65;
@@ -1117,7 +1120,7 @@ export class TacticalFXEngine {
       const sweepScale = 0.18 + sweepT * 0.82;
       this._selField.sweepRing.scale.set(sweepScale, sweepScale, 1);
       this._selSweepMat.color.setHex(this._selTarget.colorHex);
-      this._selSweepMat.opacity = (1 - sweepT) * 0.62 * this._selOpenT;
+      this._selSweepMat.opacity = (1 - sweepT) * 0.62 * this._selOpenT * fillSubtleMul;
 
       // Tighten corner lock brackets inward when >= 1 agent is captured!
       const hasCaptured = this._selTarget.capturedCount > 0 ? 1 : 0;
@@ -1134,24 +1137,24 @@ export class TacticalFXEngine {
 
     // 3. Step live 3D Magnetic Tether Arcs & Overhead Lock-On Diamonds (Step 1 OR Step 2 preview!)
     let tetherIdx = 0;
-    const drawCurvedTether = (ax, ay, az, bx, by, bz, colorHex, lift = 1.35) => {
+    const drawCurvedTether = (ax, ay, az, bx, by, bz, colorHex, lift = 1.0) => {
       if (tetherIdx >= MAX_TETHERS) return;
       const t = this._tethers[tetherIdx++];
       const posArr = t.geo.attributes.position.array;
       const mx = (ax + bx) * 0.5;
       const mz = (az + bz) * 0.5;
       const dist = Math.hypot(bx - ax, bz - az);
-      const my = Math.max(ay, by) + Math.min(3.2, 0.55 + dist * 0.12) * lift;
+      const my = Math.max(ay, by) + Math.min(2.4, 0.34 + dist * 0.065) * lift;
       for (let s = 0; s <= TETHER_SEGMENTS; s++) {
         const u = s / TETHER_SEGMENTS;
         const omt = 1 - u;
         posArr[s * 3] = omt * omt * ax + 2 * omt * u * mx + u * u * bx;
-        posArr[s * 3 + 1] = omt * omt * ay + 2 * omt * u * my + u * u * bz;
+        posArr[s * 3 + 1] = omt * omt * ay + 2 * omt * u * my + u * u * by;
         posArr[s * 3 + 2] = omt * omt * az + 2 * omt * u * mz + u * u * bz;
       }
       t.geo.attributes.position.needsUpdate = true;
       t.mat.color.setHex(colorHex);
-      t.mat.opacity = 0.82;
+      t.mat.opacity = 0.88;
       t.line.visible = true;
     };
 

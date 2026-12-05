@@ -1268,6 +1268,7 @@ export class ClashOverlay {
     this.agents = new Map();
     this.buildings = [];
     this.buildingsById = new Map();
+    this.zones = [];
     this.exchanges = new Map();
     this.sparks = [];
     this.slashes = [];
@@ -1279,6 +1280,8 @@ export class ClashOverlay {
     this._emblemByAgentId = new Map();
     this._squadIdxByAgentId = new Map();
     this._activeSkillPod = null;
+    this._skillPodSmoothPos = null;
+    this._zoneControlHits = [];
     this._worldSkillFlash = new Map(); // `${agentId}:${slotIndex}` -> flashT (0..1)
     this._pointerScreen = { x: -9999, y: -9999 };
     this.focus = {
@@ -1291,6 +1294,7 @@ export class ClashOverlay {
       opStep: 0,
       hoveredCardAnchor: null,
       anchorTracking: null,
+      actionPreview: null,
     };
 
     this.resize(this.width, this.height);
@@ -1333,6 +1337,7 @@ export class ClashOverlay {
     if ('opStep' in ctx) this.focus.opStep = Number(ctx.opStep) || 0;
     if ('hoveredCardAnchor' in ctx) this.focus.hoveredCardAnchor = ctx.hoveredCardAnchor || null;
     if ('anchorTracking' in ctx) this.focus.anchorTracking = ctx.anchorTracking || null;
+    if ('actionPreview' in ctx) this.focus.actionPreview = ctx.actionPreview || null;
   }
 
   setPointerScreenPos(x, y) {
@@ -1358,6 +1363,19 @@ export class ClashOverlay {
     const b = pod.keepOpenBounds;
     if (b && sx >= b.x && sx <= b.x + b.w && sy >= b.y && sy <= b.y + b.h) {
       return { kind: 'pod', agentId: pod.agentId };
+    }
+    return null;
+  }
+
+  hitTestWorldControl(sx, sy) {
+    const podHit = this.hitTestSkillPod(sx, sy);
+    if (podHit) return podHit;
+    for (let i = this._zoneControlHits.length - 1; i >= 0; i--) {
+      const zh = this._zoneControlHits[i];
+      const r = zh.rect;
+      if (sx >= r.x && sx <= r.x + r.w && sy >= r.y && sy <= r.y + r.h) {
+        return { kind: 'zoneTactic', zoneId: zh.zoneId, mode: zh.mode, label: zh.label };
+      }
     }
     return null;
   }
@@ -1411,6 +1429,13 @@ export class ClashOverlay {
         buildingId: a.buildingId || null,
         floorIndex: typeof a.floorIndex === 'number' ? a.floorIndex : 0,
         hand: Array.isArray(a.hand) ? a.hand.map((h) => ({ ...h })) : null,
+        queuedSlot: a.queuedSlot ?? null,
+        combatPhase: a.combatPhase || (a.inCombat ? 'ready' : 'resting'),
+        phaseRemainMs: Number(a.phaseRemainMs) || 0,
+        phaseTotalMs: Number(a.phaseTotalMs) || 0,
+        round: Number(a.round) || 1,
+        actionRemaining: typeof a.actionRemaining === 'number' ? a.actionRemaining : 3,
+        actionCapacity: typeof a.actionCapacity === 'number' ? a.actionCapacity : 3,
         pureEnergy: Number(a.pureEnergy ?? 0),
         maxPureEnergy: Math.max(1, Number(a.maxPureEnergy ?? 100)),
         ammo: Number(a.ammo ?? 0),
@@ -1463,6 +1488,13 @@ export class ClashOverlay {
       st.buildingId = a.buildingId || null;
       st.floorIndex = typeof a.floorIndex === 'number' ? a.floorIndex : 0;
       if (Array.isArray(a.hand)) st.hand = a.hand.map((h) => ({ ...h }));
+      st.queuedSlot = a.queuedSlot !== undefined ? a.queuedSlot : st.queuedSlot;
+      if (a.combatPhase !== undefined) st.combatPhase = a.combatPhase;
+      if (a.phaseRemainMs !== undefined) st.phaseRemainMs = Number(a.phaseRemainMs) || 0;
+      if (a.phaseTotalMs !== undefined) st.phaseTotalMs = Number(a.phaseTotalMs) || 0;
+      if (a.round !== undefined) st.round = Number(a.round) || 1;
+      if (a.actionRemaining !== undefined) st.actionRemaining = Number(a.actionRemaining);
+      if (a.actionCapacity !== undefined) st.actionCapacity = Number(a.actionCapacity);
       if (a.pureEnergy !== undefined) st.pureEnergy = Number(a.pureEnergy);
       if (a.maxPureEnergy !== undefined) st.maxPureEnergy = Math.max(1, Number(a.maxPureEnergy));
       if (a.ammo !== undefined) st.ammo = Number(a.ammo);
@@ -1593,6 +1625,18 @@ export class ClashOverlay {
         presentFactions: Array.isArray(b.presentFactions) ? b.presentFactions : [],
       }));
       this.buildingsById = new Map(this.buildings.map((b) => [b.id, b]));
+    }
+
+    if (Array.isArray(snapshot.zones)) {
+      this.zones = snapshot.zones.map((z, idx) => ({
+        id: z.id,
+        code: z.code || `Z${idx + 1}`,
+        label: (z.label || '交战区').replace(/交战区$/, ''),
+        x: Number(z.x) || 0,
+        z: Number(z.z) || 0,
+        radius: Number(z.radius) || 14,
+        tactic: (z.tacticsByFaction && z.tacticsByFaction[this.myFactionId]) || z.tactic || 'hold',
+      }));
     }
 
     const seenAgents = new Set();
@@ -2610,6 +2654,9 @@ export class ClashOverlay {
       this._drawFootRing(ctx, fe.agent, vp, view, width, height, this._elapsed);
     }
 
+    // 1.3 Draw Crisp 3D-Projected Action Mode Trajectories & Anchor Tethers
+    this._drawActionTrajectories(ctx, vp, view, width, height, projCtx);
+
     // 1.5 Draw Limbus-Style Clash & Targeting Arcs between active combatants
     this._drawTargetingArcs(ctx, vp, view, width, height, projCtx);
 
@@ -2704,6 +2751,9 @@ export class ClashOverlay {
 
     // 7. Draw 3D Clickable Side Q/E Skill Pod beside focused friendly in-combat agent
     this._drawWorldCombatSkillPod(ctx, vp, view, width, height, projCtx);
+
+    // 7.5 Draw In-World Clickable Engagement Zone Tactic Bars directly above active skirmishes
+    this._drawEngagementZoneControls(ctx, vp, view, width, height, projCtx);
 
     // 8. Draw Space-Hold Anchor Lock Tracking Indicator
     this._drawAnchorTrackingHud(ctx, vp, view, width, height, projCtx);
@@ -4848,11 +4898,15 @@ export class ClashOverlay {
 
   /**
    * 3D Clickable Side Q/E Skill Pod floating directly beside a hovered or selected friendly in-combat agent.
-   * Lets players trigger Q/E via keyboard OR direct cursor click right in the 3D battlefield!
+   * Damps screen-space motion when pointer is inside the pod so lunging fighters never jitter buttons away!
    */
   _drawWorldCombatSkillPod(ctx, vp, view, width, height) {
+    const prevPod = this._activeSkillPod;
     this._activeSkillPod = null;
-    if (this.focus.activeOpType) return;
+    if (this.focus.activeOpType) {
+      this._skillPodSmoothPos = null;
+      return;
+    }
 
     let targetId = this.focus.combatActionAgentId || this.focus.hoveredAgentId || null;
     let agent = targetId ? this.agents.get(targetId) : null;
@@ -4866,14 +4920,20 @@ export class ClashOverlay {
         }
       }
     }
-    if (!agent) return;
+    if (!agent) {
+      this._skillPodSmoothPos = null;
+      return;
+    }
 
     const torsoPos = [agent.pos[0], agent.pos[1] + 0.98, agent.pos[2]];
     const p = projectWorldPoint(torsoPos, vp, view, width, height);
-    if (!p.visible || p.sx < 24 || p.sx > width - 24 || p.sy < 48 || p.sy > height - 48) return;
+    if (!p.visible || p.sx < 24 || p.sx > width - 24 || p.sy < 48 || p.sy > height - 48) {
+      this._skillPodSmoothPos = null;
+      return;
+    }
 
-    const btnW = 58;
-    const btnH = 44;
+    const btnW = 64;
+    const btnH = 48;
     const gap = 6;
     const podW = btnW * 2 + gap;
     const podH = btnH;
@@ -4890,8 +4950,26 @@ export class ClashOverlay {
     if (!placeLeft && p.sx + 38 + podW > width - 22) placeLeft = true;
     if (placeLeft && p.sx - 38 - podW < 22) placeLeft = false;
 
-    const podX = Math.round(placeLeft ? (p.sx - 36 - podW) : (p.sx + 36));
-    const podY = Math.round(Math.max(52, Math.min(height - 230, p.sy - podH * 0.5)));
+    const goalX = Math.round(placeLeft ? (p.sx - 36 - podW) : (p.sx + 36));
+    const goalY = Math.round(Math.max(52, Math.min(height - 230, p.sy - podH * 0.5)));
+
+    // Smooth-damp pod screen position (heavily stabilized while cursor is over the pod so clicking is effortless!)
+    const pointerOverPrevPod = Boolean(
+      prevPod && prevPod.agentId === agent.id && prevPod.bounds &&
+      this._pointerScreen.x >= prevPod.bounds.x - 10 && this._pointerScreen.x <= prevPod.bounds.x + prevPod.bounds.w + 10 &&
+      this._pointerScreen.y >= prevPod.bounds.y - 10 && this._pointerScreen.y <= prevPod.bounds.y + prevPod.bounds.h + 10,
+    );
+    let podX = goalX;
+    let podY = goalY;
+    if (this._skillPodSmoothPos && this._skillPodSmoothPos.agentId === agent.id) {
+      const rate = pointerOverPrevPod ? 0.06 : 0.28;
+      this._skillPodSmoothPos.x += (goalX - this._skillPodSmoothPos.x) * rate;
+      this._skillPodSmoothPos.y += (goalY - this._skillPodSmoothPos.y) * rate;
+      podX = Math.round(this._skillPodSmoothPos.x);
+      podY = Math.round(this._skillPodSmoothPos.y);
+    } else {
+      this._skillPodSmoothPos = { agentId: agent.id, x: goalX, y: goalY };
+    }
 
     const hand = Array.isArray(agent.hand) ? agent.hand : [];
     const ARCH_ICONS = {
@@ -4910,10 +4988,10 @@ export class ClashOverlay {
     ];
 
     // Record hitboxes + generous bridge box connecting character torso to pod so cursor travel never flickers!
-    const bridgeLeft = Math.min(p.sx - 24, podX - 8);
-    const bridgeRight = Math.max(p.sx + 24, podX + podW + 8);
-    const bridgeTop = Math.min(p.sy - 28, podY - 8);
-    const bridgeBot = Math.max(p.sy + 28, podY + podH + 8);
+    const bridgeLeft = Math.min(p.sx - 26, podX - 10);
+    const bridgeRight = Math.max(p.sx + 26, podX + podW + 10);
+    const bridgeTop = Math.min(p.sy - 30, podY - 10);
+    const bridgeBot = Math.max(p.sy + 30, podY + podH + 10);
     this._activeSkillPod = {
       agentId: agent.id,
       bounds: { x: podX, y: podY, w: podW, h: podH },
@@ -4926,25 +5004,78 @@ export class ClashOverlay {
 
     ctx.save();
     // Crisp leader tick linking pod cleanly to agent torso
-    const anchorEdgeX = placeLeft ? (podX + podW) : podX;
-    ctx.strokeStyle = 'rgba(255, 203, 71, 0.85)';
-    ctx.lineWidth = 1.6;
+    const anchorEdgeX = podX + podW * 0.5 < p.sx ? (podX + podW) : podX;
+    ctx.strokeStyle = 'rgba(255, 203, 71, 0.88)';
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.moveTo(p.sx + (placeLeft ? -16 : 16), p.sy);
+    ctx.moveTo(p.sx + (anchorEdgeX < p.sx ? -16 : 16), p.sy);
     ctx.lineTo(anchorEdgeX, podY + podH * 0.5);
     ctx.stroke();
+
+    // Compact Live Combat Phase & Personal Round Header directly above Q/E buttons!
+    const phase = agent.combatPhase || 'ready';
+    const remSec = agent.phaseRemainMs > 40 ? ` ${(agent.phaseRemainMs / 1000).toFixed(1)}s` : '';
+    const phMeta = {
+      ready: { text: '就绪可出招', col: '#00A372' },
+      declaring: { text: `声明中${remSec}`, col: '#38bdf8' },
+      clash: { text: '拼点交锋', col: '#F0A202' },
+      attacking: { text: '攻击结算', col: '#E63229' },
+      recovery: { text: `空窗等待${remSec}`, col: '#818CF8' },
+      resting: { text: '休整中', col: '#94A3B8' },
+    }[phase] || { text: '交战中', col: '#38bdf8' };
+    const hdrH = 18;
+    const hdrY = podY - hdrH - 3;
+    this._drawChamferedBox(ctx, podX, hdrY, podW, hdrH, 4, 'rgba(18, 21, 27, 0.92)', phMeta.col, 1.2);
+    ctx.fillStyle = phMeta.col;
+    ctx.fillRect(podX + 1.5, hdrY + 1.5, 3, hdrH - 4);
+    ctx.font = '800 9.5px "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = '#F5F2EB';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(phMeta.text, podX + 8, hdrY + 8.5);
+    const cap = agent.actionCapacity || 3;
+    const rem = agent.actionRemaining ?? cap;
+    ctx.font = '800 9px "Segoe UI", monospace';
+    ctx.fillStyle = '#CBD5E1';
+    ctx.textAlign = 'right';
+    ctx.fillText(`R${agent.round || 1} ${rem}/${cap}格`, podX + podW - 6, hdrY + 8.5);
+    if ((phase === 'declaring' || phase === 'recovery') && agent.phaseTotalMs > 0) {
+      const ratio = Math.max(0.05, Math.min(1, 1 - agent.phaseRemainMs / agent.phaseTotalMs));
+      ctx.fillStyle = phMeta.col;
+      ctx.fillRect(podX + 4, hdrY + hdrH - 2.5, Math.round((podW - 8) * ratio), 2);
+    }
 
     for (const m of slotsMeta) {
       const rx = m.x;
       const ry = podY;
       const sk = m.sk;
       const isRec = Boolean(agent.staggered || sk?.isRecover || sk?.category === 'recover');
+      const isEmptySlot = Boolean(!isRec && (sk?.empty || sk?.category === 'empty'));
       const tier = isRec ? 'recover' : (sk?.category || 'special');
-      const usable = isRec || !sk || sk.usable !== false;
+      const usable = !isEmptySlot && (isRec || !sk || sk.usable !== false);
+      const isQueued = agent.queuedSlot === m.slotIndex;
       const flashT = this._worldSkillFlash.get(`${agent.id}:${m.slotIndex}`) || 0;
       const isBtnHover =
         this._pointerScreen.x >= rx && this._pointerScreen.x <= rx + btnW &&
         this._pointerScreen.y >= ry && this._pointerScreen.y <= ry + btnH;
+
+      if (isEmptySlot) {
+        ctx.save();
+        ctx.globalAlpha = 0.72;
+        this._drawChamferedBox(ctx, rx, ry, btnW, btnH, 5, 'rgba(28, 32, 40, 0.88)', '#64748B', 1.1);
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(rx + 4, ry + 6, 15, 15);
+        ctx.font = '900 10px "Segoe UI", monospace';
+        ctx.fillStyle = '#CBD5E1';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(m.key, rx + 11.5, ry + 14);
+        ctx.font = '700 9.5px "PingFang SC", "Microsoft YaHei", sans-serif';
+        ctx.fillStyle = '#94A3B8';
+        ctx.fillText('回合末补', rx + btnW * 0.5, ry + 36);
+        ctx.restore();
+        continue;
+      }
 
       let bg = '#161C26';
       let rib = '#1463F3';
@@ -4957,45 +5088,263 @@ export class ClashOverlay {
       const liftY = isBtnHover ? -2 : 0;
 
       ctx.save();
-      ctx.globalAlpha = usable ? 0.96 : 0.56;
+      ctx.globalAlpha = usable || isQueued ? 0.97 : 0.54;
       this._drawChamferedBox(
         ctx, rx, ry + liftY, btnW, btnH, 5,
         bg,
-        isBtnHover ? '#ffcb47' : rib,
-        isBtnHover ? 2.0 : 1.4,
+        isQueued ? '#ffcb47' : (isBtnHover ? '#ffcb47' : rib),
+        isQueued ? 2.4 : (isBtnHover ? 2.0 : 1.4),
       );
       // Top tier accent ribbon
-      ctx.fillStyle = rib;
-      ctx.fillRect(rx + 1.5, ry + liftY + 1.5, btnW - 8, 2.6);
+      ctx.fillStyle = isQueued ? '#ffcb47' : rib;
+      ctx.fillRect(rx + 1.5, ry + liftY + 1.5, btnW - 8, 2.8);
 
       // Top-left crisp Keycap badge [Q] / [E]
-      ctx.fillStyle = isBtnHover ? '#ffcb47' : '#F5F2EB';
-      ctx.fillRect(rx + 4, ry + liftY + 6, 14, 14);
-      ctx.font = '900 9.5px "Segoe UI", monospace';
+      ctx.fillStyle = isQueued || isBtnHover ? '#ffcb47' : '#F5F2EB';
+      ctx.fillRect(rx + 4, ry + liftY + 6, 15, 15);
+      ctx.font = '900 10px "Segoe UI", monospace';
       ctx.fillStyle = '#12151B';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(m.key, rx + 11, ry + liftY + 13.5);
+      ctx.fillText(m.key, rx + 11.5, ry + liftY + 14);
 
       // Skill vector icon (top-right area)
       const iconId = isRec ? 'recover' : (iconTbl[tier] || 1);
       if (typeof guiDrawSkill === 'function') {
-        guiDrawSkill(ctx, iconId, rx + 30, ry + liftY + 6, 15, fg, '#E63229');
+        guiDrawSkill(ctx, iconId, rx + 35, ry + liftY + 6, 16, fg, '#E63229');
       } else {
         ctx.fillStyle = fg;
-        ctx.fillRect(rx + 33, ry + liftY + 9, 9, 9);
+        ctx.fillRect(rx + 38, ry + liftY + 9, 9, 9);
       }
 
-      // Concise skill name on bottom strip
-      const skName = isRec ? '恢复平衡' : (sk?.name || (m.slotIndex === 0 ? '特攻' : '战技'));
-      ctx.font = '800 9.5px "PingFang SC", "Microsoft YaHei", sans-serif';
-      ctx.fillStyle = fg;
+      // Concise skill name (or 已预约 indicator when queued!)
+      const skName = isQueued ? '已预约' : (isRec ? '恢复平衡' : (sk?.name || (m.slotIndex === 0 ? '特攻' : '战技')));
+      ctx.font = '800 10px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = isQueued ? '#ffcb47' : fg;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(skName.slice(0, 5), rx + btnW * 0.5, ry + liftY + 34);
+      ctx.fillText(skName.slice(0, 5), rx + btnW * 0.5, ry + liftY + 37);
       ctx.restore();
     }
     ctx.restore();
+  }
+
+  /**
+   * Crisp, anti-aliased 3D-projected Bezier Action Mode trajectories (Destination Pin + Ambient Capture Tethers).
+   */
+  _drawActionTrajectories(ctx, vp, view, width, height) {
+    const ap = this.focus.actionPreview;
+    if (!ap || !ap.active) return;
+
+    const ids = Array.isArray(ap.fromAgentIds) ? ap.fromAgentIds : [];
+    const col = ap.colorCss || '#38bdf8';
+    const glow = ap.glowCss || 'rgba(56, 189, 248, 0.32)';
+    const tp = Array.isArray(ap.targetPos) ? ap.targetPos : null;
+    if (!tp) return;
+
+    const destProj = projectWorldPoint(tp, vp, view, width, height);
+
+    ctx.save();
+    // Draw true 3D-projected curved trajectories from every locked/captured agent to destination/anchor
+    for (let i = 0; i < ids.length; i++) {
+      const ag = this.agents.get(ids[i]);
+      if (!ag || ag.retreated) continue;
+      const ax = ag.pos[0];
+      const ay = ag.pos[1] + 0.42;
+      const az = ag.pos[2];
+      const bx = tp[0];
+      const by = tp[1] + 0.08;
+      const bz = tp[2];
+      const dist = Math.hypot(bx - ax, bz - az);
+      if (dist < 0.35) continue;
+
+      const mx = (ax + bx) * 0.5;
+      const mz = (az + bz) * 0.5;
+      const lift = ap.isDestination ? Math.min(2.6, 0.45 + dist * 0.07) : Math.min(1.2, 0.25 + dist * 0.04);
+      const my = Math.max(ay, by) + lift;
+
+      const segs = 14;
+      const pts = [];
+      let anyVisible = false;
+      for (let s = 0; s <= segs; s++) {
+        const u = s / segs;
+        const omt = 1 - u;
+        const wx = omt * omt * ax + 2 * omt * u * mx + u * u * bx;
+        const wy = omt * omt * ay + 2 * omt * u * my + u * u * by;
+        const wz = omt * omt * az + 2 * omt * u * mz + u * u * bz;
+        const pp = projectWorldPoint([wx, wy, wz], vp, view, width, height);
+        if (pp.visible) anyVisible = true;
+        pts.push(pp);
+      }
+      if (!anyVisible || pts.length < 2) continue;
+
+      // Soft outer glow stroke
+      ctx.beginPath();
+      ctx.moveTo(pts[0].sx, pts[0].sy);
+      for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].sx, pts[k].sy);
+      ctx.strokeStyle = glow;
+      ctx.lineWidth = ap.isDestination ? 6.5 : 4.2;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+
+      // Animated dashed core trajectory
+      ctx.beginPath();
+      ctx.moveTo(pts[0].sx, pts[0].sy);
+      for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].sx, pts[k].sy);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = ap.isDestination ? 2.4 : 1.7;
+      ctx.setLineDash(ap.isDestination ? [10, 6] : [5, 5]);
+      ctx.lineDashOffset = -(this._elapsed * (ap.isDestination ? 52 : 28));
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Sharp directional arrowhead landing cleanly at destination in Step 2!
+      if (ap.isDestination) {
+        const pEnd = pts[pts.length - 1];
+        const pPrev = pts[pts.length - 2];
+        if (pEnd.visible) {
+          const ang = Math.atan2(pEnd.sy - pPrev.sy, pEnd.sx - pPrev.sx);
+          const hl = 10.5;
+          ctx.save();
+          ctx.translate(pEnd.sx, pEnd.sy);
+          ctx.rotate(ang);
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(-hl, -hl * 0.46);
+          ctx.lineTo(-hl * 0.72, 0);
+          ctx.lineTo(-hl, hl * 0.46);
+          ctx.closePath();
+          ctx.fillStyle = col;
+          ctx.fill();
+          ctx.strokeStyle = '#12151B';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
+    // Compact contextual cursor badge (shows count / building capture / reinforce / cooldown right at cursor!)
+    if (destProj.visible && ap.label) {
+      const lbl = ap.label;
+      ctx.font = '800 10.5px "PingFang SC", "Microsoft YaHei", sans-serif';
+      const tw = ctx.measureText(lbl).width + 18;
+      const th = 20;
+      const bx = Math.round(Math.max(12, Math.min(width - tw - 12, destProj.sx - tw * 0.5)));
+      const by = Math.round(Math.max(48, Math.min(height - 92, destProj.sy + 20)));
+      const borderCol = ap.cooldownSec > 0 ? '#F0A202' : col;
+      this._drawChamferedBox(ctx, bx, by, tw, th, 4, 'rgba(18, 21, 27, 0.92)', borderCol, 1.5);
+      ctx.fillStyle = ap.cooldownSec > 0 ? '#FCD34D' : '#F5F2EB';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(lbl, bx + tw * 0.5, by + th * 0.5 + 0.5);
+    }
+    ctx.restore();
+  }
+
+  /**
+   * In-World Clickable Engagement Zone Tactical Bars directly above every active skirmish zone!
+   * Lets players switch [强压 / 持衡 / 撤离] directly on the 3D battlefield with 1 click or Z/X/C!
+   */
+  _drawEngagementZoneControls(ctx, vp, view, width, height) {
+    this._zoneControlHits = [];
+    if (!Array.isArray(this.zones) || this.zones.length === 0) return;
+
+    const stancePalette = {
+      press: { label: '强压', key: 'Z', col: '#E63229' },
+      hold: { label: '持衡', key: 'X', col: '#1463F3' },
+      disengage: { label: '撤离', key: 'C', col: '#00A372' },
+    };
+    const basis = computeGroundBasis(view);
+
+    for (let zi = 0; zi < this.zones.length; zi++) {
+      const z = this.zones[zi];
+      const curMode = stancePalette[z.tactic] ? z.tactic : 'hold';
+      const curMeta = stancePalette[curMode];
+
+      // 1. Subtle ground-projected dashed perimeter ring marking the live skirmish boundary
+      const ringPts = projectGroundArcPoints(
+        [z.x, 0.30, z.z],
+        basis,
+        Math.max(7, Math.min(20, z.radius || 12)),
+        0,
+        Math.PI * 2,
+        36,
+        vp,
+        view,
+        width,
+        height,
+      );
+      if (ringPts.some((pt) => pt.visible)) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(ringPts[0].sx, ringPts[0].sy);
+        for (let i = 1; i < ringPts.length; i++) ctx.lineTo(ringPts[i].sx, ringPts[i].sy);
+        ctx.closePath();
+        ctx.strokeStyle = curMeta.col;
+        ctx.globalAlpha = 0.42;
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([8, 6]);
+        ctx.lineDashOffset = -(this._elapsed * 16);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+
+      // 2. Floating Clickable Zone Tactic Bar anchored cleanly above skirmish center
+      const p = projectWorldPoint([z.x, 3.6, z.z], vp, view, width, height);
+      if (!p.visible || p.sx < 40 || p.sx > width - 40 || p.sy < 54 || p.sy > height - 210) continue;
+
+      const title = `${z.code} ${z.label}`.trim();
+      ctx.save();
+      ctx.font = '800 10px "PingFang SC", "Microsoft YaHei", sans-serif';
+      const titleW = Math.min(92, ctx.measureText(title).width + 12);
+      const btnW = 44;
+      const btnGap = 3;
+      const barW = Math.ceil(titleW + 6 + btnW * 3 + btnGap * 2 + 6);
+      const barH = 22;
+      const bx = Math.round(Math.max(12, Math.min(width - barW - 12, p.sx - barW * 0.5)));
+      const by = Math.round(Math.max(54, Math.min(height - 220, p.sy - 28)));
+
+      this._drawChamferedBox(ctx, bx, by, barW, barH, 4, 'rgba(18, 21, 27, 0.88)', curMeta.col, 1.4);
+      ctx.fillStyle = curMeta.col;
+      ctx.fillRect(bx + 1.5, by + 1.5, 3, barH - 4);
+
+      ctx.fillStyle = '#F5F2EB';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(title, bx + 8, by + barH * 0.5 + 0.5);
+
+      const modes = ['press', 'hold', 'disengage'];
+      let cursorX = bx + titleW + 4;
+      for (let mi = 0; mi < modes.length; mi++) {
+        const m = modes[mi];
+        const meta = stancePalette[m];
+        const isAct = curMode === m;
+        const rect = { x: cursorX, y: by + 3, w: btnW, h: barH - 6 };
+        const isHov =
+          this._pointerScreen.x >= rect.x && this._pointerScreen.x <= rect.x + rect.w &&
+          this._pointerScreen.y >= rect.y && this._pointerScreen.y <= rect.y + rect.h;
+
+        this._zoneControlHits.push({ zoneId: z.id, mode: m, label: meta.label, rect });
+
+        ctx.fillStyle = isAct ? meta.col : (isHov ? '#2A3342' : '#1D232E');
+        ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+        if (isHov || isAct) {
+          ctx.strokeStyle = isHov ? '#ffcb47' : '#F5F2EB';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.w - 1, rect.h - 1);
+        }
+        ctx.font = '800 9px "PingFang SC", "Microsoft YaHei", sans-serif';
+        ctx.fillStyle = isAct ? '#FFFFFF' : '#CBD5E1';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${meta.key}${meta.label}`, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5 + 0.5);
+
+        cursorX += btnW + btnGap;
+      }
+      ctx.restore();
+    }
   }
 
   /**
