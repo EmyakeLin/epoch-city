@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Epoch City 角色建模台</title>
+  <link rel="stylesheet" href="./character-studio/studio.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "../node_modules/three/build/three.module.js",
+        "three/addons/": "../node_modules/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="studio-shell">
+    <header class="studio-topbar layout-row-between console-surface console-divider-bottom">
+      <div class="topbar-identity layout-row">
+        <h1 class="studio-title">角色建模台</h1>
+        <span class="topbar-separator" aria-hidden="true"></span>
+        <div class="active-subject layout-row" aria-live="polite">
+          <span class="active-subject-name" id="topbar-character-name">加载中</span>
+          <span class="active-subject-role" id="topbar-character-role"></span>
+        </div>
+      </div>
+
+      <nav class="topbar-controls layout-row" aria-label="舞台模式与视角">
+        <div class="control-cluster layout-row" id="stage-mode-group" role="group" aria-label="检视模式"></div>
+        <span class="topbar-separator" aria-hidden="true"></span>
+        <div class="control-cluster layout-row" id="camera-preset-group" role="group" aria-label="快捷视角"></div>
+        <span class="topbar-separator" aria-hidden="true"></span>
+        <button
+          id="toggle-inspector-button"
+          class="choice-button console-single-line-control"
+          type="button"
+          aria-expanded="true"
+          aria-controls="inspector-drawer"
+        >
+          <span class="button-icon" data-part="icon"></span>
+          <span class="button-label" data-part="label">收起面板</span>
+        </button>
+      </nav>
+    </header>
+
+    <main class="studio-workspace">
+      <section class="stage-area" id="stage-area" aria-label="三维角色预览舞台">
+        <canvas class="stage-canvas" id="character-stage-canvas"></canvas>
+
+        <div class="stage-hud-bar layout-row-between" id="stage-hud-bar">
+          <p class="stage-hint" id="stage-interaction-hint">左键环绕旋转 · 右键平移 · 滚轮缩放</p>
+          <div class="clearance-strip layout-row" id="clearance-strip" aria-live="polite">
+            <span class="clearance-status" id="clearance-status-badge">核验中</span>
+            <span class="clearance-metric">径向 <strong class="metric-value" id="metric-radial">--</strong></span>
+            <span class="clearance-metric">头距 <strong class="metric-value" id="metric-head">--</strong></span>
+            <span class="clearance-metric">包络 <strong class="metric-value" id="metric-envelope">--</strong></span>
+          </div>
+        </div>
+
+        <div class="stage-fallback layout-stack console-surface" id="stage-fallback" hidden role="alert">
+          <h2 class="fallback-title">未能加载三维角色模块</h2>
+          <p class="fallback-message" id="stage-fallback-message"></p>
+          <p class="fallback-guide">
+            请在项目根目录运行
+            <code class="inline-code">node client/character-studio/serve.mjs</code>
+            后访问
+            <code class="inline-code">http://localhost:8080/client/character-studio.html</code>
+            。
+          </p>
+        </div>
+      </section>
+
+      <aside class="inspector-drawer console-divider-left" id="inspector-drawer" aria-label="角色打磨控制台">
+        <div class="inspector-scroll layout-stack">
+          <section class="inspector-section layout-stack console-divider-bottom" aria-labelledby="section-title-archetype">
+            <div class="section-header layout-row-between">
+              <h2 class="section-title" id="section-title-archetype">角色原型</h2>
+              <span class="section-caption" id="archetype-count-caption"></span>
+            </div>
+            <div class="archetype-list layout-stack" id="archetype-list" role="listbox" aria-label="选择角色原型"></div>
+          </section>
+
+          <section class="inspector-section layout-stack console-divider-bottom" aria-labelledby="section-title-motion">
+            <div class="section-header layout-row-between">
+              <h2 class="section-title" id="section-title-motion">姿态与表情</h2>
+              <span class="section-caption" id="active-state-caption"></span>
+            </div>
+
+            <div class="field-group layout-stack">
+              <span class="field-label">战斗姿态</span>
+              <div class="state-grid layout-grid" id="combat-state-group" role="group" aria-label="战斗姿态"></div>
+            </div>
+
+            <div class="field-group layout-stack">
+              <span class="field-label">面部表情</span>
+              <div class="option-wrap layout-row" id="expression-group" role="group" aria-label="面部表情"></div>
+            </div>
+
+            <div class="field-group layout-stack">
+              <div class="layout-row-between">
+                <span class="field-label">播放与相位</span>
+                <span class="phase-readout" id="phase-readout">0%</span>
+              </div>
+              <div class="playback-toolbar layout-row">
+                <button
+                  id="playback-toggle-button"
+                  class="choice-button console-single-line-control"
+                  type="button"
+                  aria-pressed="true"
+                >
+                  <span class="button-icon" data-part="icon"></span>
+                  <span class="button-label" data-part="label">暂停</span>
+                </button>
+                <div class="speed-group layout-row" id="playback-speed-group" role="group" aria-label="播放速度"></div>
+              </div>
+              <input
+                id="phase-slider"
+                class="range-slider"
+                type="range"
+                min="0"
+                max="100"
+                step="1"
+                value="0"
+                aria-label="动作相位百分比"
+              />
+            </div>
+          </section>
+
+          <section class="inspector-section layout-stack console-divider-bottom" aria-labelledby="section-title-styling">
+            <div class="section-header layout-row-between">
+              <h2 class="section-title" id="section-title-styling">造型试装</h2>
+              <button
+                id="reset-outfit-button"
+                class="choice-button choice-button--compact console-single-line-control"
+                type="button"
+              >
+                <span class="button-icon" data-part="icon"></span>
+                <span class="button-label" data-part="label">还原默认</span>
+              </button>
+            </div>
+
+            <div class="field-group layout-stack">
+              <span class="field-label">眼部造型</span>
+              <div class="option-wrap layout-row" id="eye-style-group" role="group" aria-label="眼部造型"></div>
+            </div>
+
+            <div class="field-group layout-stack">
+              <span class="field-label">头饰配件</span>
+              <div class="option-wrap layout-row" id="hat-type-group" role="group" aria-label="头饰配件"></div>
+            </div>
+
+            <div class="field-group layout-stack">
+              <span class="field-label">躯干服饰</span>
+              <div class="option-wrap layout-row" id="accessory-type-group" role="group" aria-label="躯干服饰"></div>
+            </div>
+
+            <div class="field-group layout-stack">
+              <span class="field-label">阵营标识色</span>
+              <div class="option-wrap layout-row" id="faction-group" role="group" aria-label="阵营标识色"></div>
+            </div>
+
+            <div class="color-pair layout-grid">
+              <label class="color-field layout-stack" for="cone-color-input">
+                <span class="field-label">大衣主色</span>
+                <span class="color-control layout-row console-single-line-control">
+                  <input class="color-input" id="cone-color-input" type="color" value="#1e293b" />
+                  <span class="color-hex" id="cone-color-hex">#1E293B</span>
+                </span>
+              </label>
+
+              <label class="color-field layout-stack" for="trim-color-input">
+                <span class="field-label">发光饰边</span>
+                <span class="color-control layout-row console-single-line-control">
+                  <input class="color-input" id="trim-color-input" type="color" value="#38bdf8" />
+                  <span class="color-hex" id="trim-color-hex">#38BDF8</span>
+                </span>
+              </label>
+            </div>
+          </section>
+
+          <section class="inspector-section layout-stack" aria-labelledby="section-title-tools">
+            <div class="section-header layout-row-between">
+              <h2 class="section-title" id="section-title-tools">检视辅助与参数导出</h2>
+            </div>
+
+            <div class="toggle-list layout-stack" id="helper-toggle-list"></div>
+
+            <div class="export-actions layout-stack">
+              <button
+                id="copy-config-button"
+                class="choice-button choice-button--primary console-single-line-control"
+                type="button"
+              >
+                <span class="button-icon" data-part="icon"></span>
+                <span class="button-label" data-part="label">复制当前角色配置</span>
+              </button>
+              <p class="export-feedback" id="export-feedback" aria-live="polite"></p>
+            </div>
+          </section>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <template id="choice-button-template">
+    <button class="choice-button console-single-line-control" type="button">
+      <span class="button-icon" data-part="icon" hidden></span>
+      <span class="button-label" data-part="label"></span>
+    </button>
+  </template>
+
+  <template id="archetype-item-template">
+    <button class="archetype-item" type="button" role="option" aria-selected="false">
+      <span class="archetype-indicator" aria-hidden="true"></span>
+      <span class="archetype-swatch" aria-hidden="true">
+        <span class="archetype-swatch-primary" data-part="primarySwatch"></span>
+        <span class="archetype-swatch-accent" data-part="accentSwatch"></span>
+      </span>
+      <span class="archetype-meta">
+        <span class="archetype-name" data-part="name"></span>
+        <span class="archetype-detail" data-part="detail"></span>
+      </span>
+    </button>
+  </template>
+
+  <template id="toggle-row-template">
+    <label class="toggle-row layout-row-between">
+      <span class="toggle-text layout-stack">
+        <span class="toggle-label" data-part="label"></span>
+        <span class="toggle-description" data-part="description"></span>
+      </span>
+      <span class="toggle-switch">
+        <input class="toggle-input" type="checkbox" data-part="input" />
+        <span class="toggle-track" aria-hidden="true">
+          <span class="toggle-thumb"></span>
+        </span>
+      </span>
+    </label>
+  </template>
+
+  <script>
+    (function setupFallbackDiagnostics() {
+      const showFallback = (reasonText) => {
+        const fallbackNode = document.getElementById('stage-fallback');
+        const messageNode = document.getElementById('stage-fallback-message');
+        const hudNode = document.getElementById('stage-hud-bar');
+        if (hudNode) hudNode.hidden = true;
+        if (messageNode) messageNode.textContent = reasonText;
+        if (fallbackNode) fallbackNode.hidden = false;
+      };
+
+      const isFileProtocol = window.location.protocol === 'file:';
+      if (isFileProtocol) {
+        showFallback('浏览器安全策略限制通过本地文件协议直接加载 ES 模块，请使用本地静态 HTTP 服务打开本页面。');
+        return;
+      }
+
+      window.addEventListener('error', (errEvent) => {
+        const isStudioReady = Boolean(window.__EPOCH_CHARACTER_STUDIO_READY__);
+        if (isStudioReady) return;
+        const errText = errEvent && errEvent.message ? errEvent.message : '模块脚本加载失败，请确认静态服务返回正确的 JavaScript MIME 类型。';
+        showFallback(errText);
+      });
+    })();
+  </script>
+  <script type="module" src="./character-studio/studio-ui.js" onerror="window.dispatchEvent(new ErrorEvent('error', { message: '角色模块脚本加载被浏览器拦截，请使用 node client/character-studio/serve.mjs 启动服务。' }))"></script>
+</body>
+</html>

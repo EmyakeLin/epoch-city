@@ -1,0 +1,14 @@
+{
+  "name": "epoch-city",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Modular 3D Day/Night Urban Tactics, Dice Clash & Card Command Multiplayer Game (Zero-HTML Web)",
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node --test server/combat/combat.test.cjs && node --test tests/proto_a_server_test.mjs"
+  },
+  "dependencies": {
+    "three": "^0.170.0",
+    "ws": "^8.18.0"
+  }
+}

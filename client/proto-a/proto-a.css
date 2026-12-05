@@ -1,0 +1,611 @@
+/* Epoch City Prototype A — Rigid Game HUD Styles (`client/proto-a/proto-a.css`)
+ * Strictly rigid fixed-pixel containers for 5x3 Combat Matrix (464x200) and
+ * 2x10 Agent Roster Panel (446x552). Zero responsive stretching or reflow!
+ */
+
+:root {
+  --hud-bg: #11141b;
+  --hud-surface: #161921;
+  --hud-border: #2d3546;
+  --hud-text: #f2f0ea;
+  --hud-muted: #8fa0ba;
+  --hud-cyan: #38bdf8;
+  --hud-crimson: #f43f5e;
+  --hud-amber: #f5b027;
+  --hud-emerald: #10b981;
+  --hud-font: "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: #0d0f13;
+  color: var(--hud-text);
+  font-family: var(--hud-font);
+  font-size: 12px;
+}
+
+#world-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  z-index: 1;
+}
+
+#clash-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  z-index: 2;
+  pointer-events: none;
+}
+
+#hud-root {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+  user-select: none;
+}
+
+.hud-interactive {
+  pointer-events: auto;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+  color: inherit;
+  border: 1px solid var(--hud-border);
+  background: var(--hud-bg);
+  padding: 0;
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 1.5px solid var(--hud-cyan);
+  outline-offset: 1px;
+}
+
+/* ========================================================= */
+/* TOP-LEFT MULTIPLAYER & FACTION SWITCHER MICRO-BAR         */
+/* ========================================================= */
+.hud-top-left {
+  position: fixed;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.hud-net-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  background: rgba(17, 20, 27, 0.92);
+  border: 1px solid var(--hud-border);
+  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 0 100%);
+}
+
+.conn-dot {
+  width: 7px;
+  height: 7px;
+  background: #f59e0b;
+  flex: 0 0 7px;
+}
+
+.conn-dot.is-online {
+  background: #10b981;
+}
+
+.conn-label {
+  font-size: 11px;
+  color: var(--hud-muted);
+}
+
+.room-chip {
+  font-size: 11px;
+  color: var(--hud-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.room-chip strong {
+  color: var(--hud-text);
+  font-weight: 700;
+}
+
+.hud-mini-btn {
+  height: 19px;
+  padding: 0 6px;
+  font-size: 11px;
+  background: #1b202b;
+  border: 1px solid #384358;
+  color: var(--hud-text);
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.hud-mini-btn:hover {
+  border-color: var(--hud-cyan);
+  background: #222a3a;
+}
+
+.name-input {
+  width: 92px;
+  height: 19px;
+  padding: 0 5px;
+  background: #101319;
+  border: 1px solid #2b3344;
+  color: var(--hud-text);
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.hud-faction-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.faction-chip {
+  display: inline-flex;
+  align-items: stretch;
+  height: 26px;
+  background: rgba(17, 20, 27, 0.92);
+  border: 1px solid var(--hud-border);
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.faction-chip.is-mine {
+  border-color: var(--faction-color, var(--hud-cyan));
+  background: rgba(24, 31, 44, 0.96);
+}
+
+.faction-join-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  padding: 0 6px 0 0;
+  height: 100%;
+  font-size: 11px;
+}
+
+.faction-join-btn:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.faction-bar {
+  width: 3px;
+  height: 100%;
+  background: var(--faction-color, var(--hud-cyan));
+}
+
+.faction-name {
+  font-weight: 700;
+  color: var(--hud-text);
+  white-space: nowrap;
+}
+
+.faction-owner {
+  color: var(--hud-muted);
+  font-size: 10.5px;
+  max-width: 78px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.faction-chip.is-mine .faction-owner {
+  color: var(--faction-color, var(--hud-cyan));
+  font-weight: 700;
+}
+
+.faction-bld {
+  color: #cbd5e1;
+  font-size: 10.5px;
+  padding: 0 3px;
+  background: #1a202c;
+}
+
+.faction-ai-btn {
+  border: none;
+  border-left: 1px solid #262e3e;
+  background: #141821;
+  color: #64748b;
+  font-size: 10px;
+  padding: 0 5px;
+  height: 100%;
+}
+
+.faction-ai-btn.is-ai-on {
+  color: var(--hud-amber);
+  background: #231e16;
+}
+
+.faction-ai-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* ========================================================= */
+/* TOP-RIGHT CLOCK & MODE MICRO-BAR                          */
+/* ========================================================= */
+.hud-top-right {
+  position: fixed;
+  top: 10px;
+  right: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.hud-clock-box,
+.hud-capture-pill,
+.hud-mode-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 6px;
+  background: rgba(17, 20, 27, 0.92);
+  border: 1px solid var(--hud-border);
+}
+
+.hud-clock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  height: 100%;
+  padding: 0 2px;
+}
+
+.hud-clock-time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.hud-capture-pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--hud-text);
+  padding: 0 8px;
+}
+
+.hud-mode-group {
+  padding: 0;
+  gap: 0;
+}
+
+.hud-mode-group .hud-top-btn {
+  border: none;
+  border-right: 1px solid #262e3e;
+}
+
+.hud-mode-group .hud-top-btn:last-child {
+  border-right: none;
+}
+
+.hud-top-btn {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: rgba(17, 20, 27, 0.92);
+  border: 1px solid var(--hud-border);
+  color: var(--hud-muted);
+  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+
+.hud-top-btn:hover {
+  color: var(--hud-text);
+  border-color: #495670;
+}
+
+.hud-top-btn.is-active {
+  color: var(--hud-text);
+  background: #1c2434;
+  border-color: var(--hud-cyan);
+}
+
+.hud-top-btn.is-paused {
+  color: #ffe4e6;
+  background: #33161f;
+  border-color: var(--hud-crimson);
+}
+
+.hud-top-btn.is-muted {
+  opacity: 0.55;
+}
+
+/* ========================================================= */
+/* BOTTOM-LEFT RIGID 5x3 MATRIX + TACTIC & OPERATIONS DOCK   */
+/* ========================================================= */
+.hud-bottom-left {
+  position: fixed;
+  left: 10px;
+  bottom: 10px;
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+/* STRICT RIGID 464 x 200 px CONTAINER (NEVER RESIZES) */
+.combat-matrix-wrap {
+  width: 464px;
+  height: 200px;
+  flex: 0 0 464px;
+}
+
+.combat-matrix-svg {
+  display: block;
+  width: 464px;
+  height: 200px;
+}
+
+.combat-tile .hit-focus {
+  cursor: pointer;
+}
+
+.combat-tile .hit-slot {
+  cursor: pointer;
+}
+
+/* Right-adjacent Tactic 3-choice + 4 Operation Cards Dock */
+.cmd-dock {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 200px;
+  flex: 0 0 auto;
+}
+
+.tactic-col {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 64px;
+  height: 200px;
+  padding: 6px;
+  background: rgba(17, 20, 27, 0.94);
+  border: 1px solid var(--hud-border);
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
+}
+
+.tactic-btn {
+  width: 100%;
+  height: 58px;
+  font-size: 12px;
+  font-weight: 700;
+  background: #161a24;
+  border: 1px solid #2b3344;
+  color: var(--hud-muted);
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.tactic-btn:hover {
+  color: var(--hud-text);
+}
+
+.tactic-btn.tactic-press.is-active {
+  background: #35151d;
+  border-color: #f43f5e;
+  color: #ffe4e6;
+}
+
+.tactic-btn.tactic-hold.is-active {
+  background: #132536;
+  border-color: #38bdf8;
+  color: #e0f2fe;
+}
+
+.tactic-btn.tactic-disengage.is-active {
+  background: #102b23;
+  border-color: #10b981;
+  color: #d1fae5;
+}
+
+.ops-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
+.ops-move-hint {
+  display: none;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #e0f2fe;
+  background: rgba(14, 34, 52, 0.94);
+  border: 1px solid var(--hud-cyan);
+}
+
+.ops-move-hint.is-visible {
+  display: block;
+}
+
+.ops-row {
+  display: flex;
+  align-items: stretch;
+  gap: 5px;
+  padding: 6px;
+  height: 82px;
+  background: rgba(17, 20, 27, 0.94);
+  border: 1px solid var(--hud-border);
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
+}
+
+.op-card {
+  width: 56px;
+  height: 68px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: #161b25;
+  border: 1px solid #2d3546;
+  color: var(--hud-text);
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.op-card:hover {
+  background: #1d2432;
+}
+
+.op-card.op-move {
+  border-top: 2px solid #38bdf8;
+  color: #bae6fd;
+}
+
+.op-card.op-move.is-active {
+  background: #122a40;
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.op-card.op-prepare {
+  border-top: 2px solid #f5b027;
+  color: #fde68a;
+}
+
+.op-card.op-guard {
+  border-top: 2px solid #10b981;
+  color: #a7f3d0;
+}
+
+.op-card.op-retreat {
+  border-top: 2px solid #94a3b8;
+  color: #cbd5e1;
+}
+
+.op-card-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--hud-text);
+}
+
+/* ========================================================= */
+/* RIGHT COLLAPSIBLE RIGID 2x10 AGENT ROSTER DRAWER          */
+/* ========================================================= */
+.hud-roster-drawer {
+  position: fixed;
+  right: 10px;
+  top: 50%;
+  transform: translate(calc(446px + 14px), -50%);
+  display: flex;
+  align-items: center;
+  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1);
+  z-index: 12;
+}
+
+.hud-roster-drawer.is-open {
+  transform: translate(0, -50%);
+}
+
+.roster-drawer-handle {
+  width: 24px;
+  height: 76px;
+  margin-right: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  writing-mode: vertical-rl;
+  letter-spacing: 2px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--hud-text);
+  background: rgba(17, 20, 27, 0.94);
+  border: 1px solid var(--hud-border);
+  border-left: 2px solid var(--hud-cyan);
+  clip-path: polygon(0 6px, 6px 0, 100% 0, 100% 100%, 6px 100%, 0 calc(100% - 6px));
+}
+
+.roster-drawer-handle:hover {
+  border-color: var(--hud-cyan);
+  background: #1b2230;
+}
+
+/* STRICT RIGID 446 x 552 px CONTAINER (NEVER RESIZES) */
+.roster-panel-wrap {
+  width: 446px;
+  height: 552px;
+  flex: 0 0 446px;
+}
+
+.roster-panel-svg {
+  display: block;
+  width: 446px;
+  height: 552px;
+}
+
+.roster-card .hit-roster-card {
+  cursor: pointer;
+}
+
+/* ========================================================= */
+/* SUBTLE SINGLE-LINE TOAST FEEDBACK                         */
+/* ========================================================= */
+.hud-toast {
+  position: fixed;
+  left: 10px;
+  bottom: 218px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--hud-text);
+  background: rgba(17, 20, 27, 0.95);
+  border: 1px solid var(--hud-border);
+  border-left: 3px solid var(--hud-cyan);
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 140ms ease, transform 140ms ease;
+  pointer-events: none;
+  max-width: 464px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-toast.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.hud-toast.is-warn {
+  border-left-color: #f5b027;
+}
+
+.hud-toast.is-error {
+  border-left-color: #f43f5e;
+  color: #ffe4e6;
+}
+
+.hud-toast.is-safe {
+  border-left-color: #10b981;
+}

@@ -1,0 +1,3696 @@
+/**
+ * Epoch City Prototype A — Limbus-Style Clash Floating HUD, 3D-to-2D Polyhedral Dice & 3D Ground Rings (`client/proto-a/clashOverlay.js`).
+ *
+ * Pure ES Module (zero external CDN URLs, zero DOM coupling outside the supplied 2D canvas & offscreen WebGL1 dice canvas).
+ * Preserves 100% of the approved visual specification:
+ *   1. Strict 1:1 world-projected scale lock via `computeWorldPixelsPerMeter` (0.000px drift on aspect/width resize)
+ *   2. Limbus-style character-bound floating modules (active engagements only, auto-mirrored by projected screen X):
+ *        - Skewed metallic skill bar containing ONLY the pure skill name (no slash/pierce/blunt text tags)
+ *        - Character name directly below the bar
+ *        - Large hollow ring on the inner (opponent-facing) end with dual luminous flowing arcs
+ *        - True 3D-rendered polyhedral dice (`d4/d6/d8/d10/d12/d16/d20` via offscreen WebGL1 `PolyDiceRenderer`)
+ *          arranged inner-to-outer above the bar, labeled `min~max` (tilde `~`, zero `-25%` badges, zero idle face numbers)
+ *        - Clash choreography: sequential 3D roll -> max die hologram projection into ring -> loser index-0 3D shatter (`uExplode`)
+ *        - Attack choreography: surviving dice physically leave slot -> enter ring & reroll -> crimson pure-vector
+ *          `slash`/`pierce`/`blunt` icon below ring + concise effect banner below module -> consumed from ring
+ *   3. True 3D ground-projected 3-layer concentric foot rings for ALL active on-field agents (zero `ctx.ellipse`):
+ *        - 360° Faction tactical halo (`0.64m` > `0.465m` cone base) + 4 orbital ticks
+ *        - 180° Balance inner arc (`0.715~0.795m`, left 0% -> right 100%) with lag trail; switches to 6 cold-gray jagged
+ *          shattered shards when staggered (zero "失衡 2.0×" text)
+ *        - 180° HP outer arc (`0.835~0.935m`, left 0% -> right 100%) with lag trail
+ *        - Tangent-anchored HP (left) & Balance (right) values strictly within `[-R_hpOuter, +R_hpOuter]`
+ *        - All 8 status archetypes (`burn/bleed/wound/tremor/poise/charge/hope/despair`) equalized with pure-vector icons + integer stacks
+ *   4. Clean dynamic ballistic clash counter VFX (pure numeral, zero "合", zero smoke/clouds) + crisp impact flare/rays/cuts
+ *   5. 100% equal parity across all simultaneous multi-pair clashes (no focus dimming/hiding)
+ */
+
+import { AGENT_ARCHETYPES, FACTION_PRESETS, SIM_CONFIG } from '../../shared/spec.js';
+
+export const DICE_TIERS = [4, 6, 8, 10, 12, 16, 20];
+export const STATUS_ARCHETYPES = ['burn', 'bleed', 'wound', 'tremor', 'poise', 'charge', 'hope', 'despair'];
+export const REF_PPM = 110.0;
+
+export const FOOT_WORLD_RADII = {
+  coneBase: 0.465,
+  faction: 0.64,
+  factionInner: 0.59,
+  factionTicks: 0.678,
+  balInner: 0.715,
+  balOuter: 0.795,
+  balCenter: 0.755,
+  hpInner: 0.835,
+  hpOuter: 0.935,
+  hpCenter: 0.885,
+  labelRadius: 0.88,
+  labelAnglePastEnd: 0.56,
+  floorY: 0.018,
+};
+
+const HUD_BASE = {
+  barW: 162,
+  barH: 27,
+  ringR: 25,
+  ringOverlap: 6,
+  diceSize: 30,
+  diceGap: 7,
+  diceYOffset: -30,
+  nameYOffset: 24,
+  effectYOffset: 44,
+  padX: 6,
+  padY: 5,
+};
+
+const AFFINITY_STYLES = {
+  slash:  { primary: '#d93b3b', bright: '#ff7a5c', glow: 'rgba(255, 86, 60, 0.72)',  dark: '#260f12' },
+  pierce: { primary: '#5a68e8', bright: '#8ec5ff', glow: 'rgba(104, 152, 255, 0.72)', dark: '#121629' },
+  blunt:  { primary: '#d89228', bright: '#ffd26b', glow: 'rgba(248, 186, 68, 0.75)', dark: '#261b0c' },
+  wound:  { primary: '#22a88c', bright: '#66f5d2', glow: 'rgba(64, 224, 184, 0.72)', dark: '#0d221f' },
+  envy:   { primary: '#9942d8', bright: '#d992ff', glow: 'rgba(182, 102, 255, 0.72)', dark: '#1e1029' },
+};
+
+const DAMAGE_ICON_RED_PALETTE = {
+  casingOuter: '#200408',
+  casingBgTop: '#520a13',
+  casingBgBot: '#1a0307',
+  rimMain:     '#e5242c',
+  rimBright:   '#ff685c',
+  bodyDark:    '#8c101a',
+  bodyMain:    '#dd1e28',
+  bodyBright:  '#ff4b42',
+  edgeGlow:    '#ff9688',
+  specular:    '#ffece8',
+};
+
+const TEAM_FACTION_MAP = { A: 'f1', B: 'f2', C: 'f3', D: 'f4' };
+
+// =========================================================================
+// 1. PURE 3D MATH & WORLD PROJECTION LOCK HELPERS
+// =========================================================================
+const V3 = {
+  sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; },
+  add(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; },
+  scale(a, s) { return [a[0] * s, a[1] * s, a[2] * s]; },
+  dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; },
+  cross(a, b) {
+    return [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0],
+    ];
+  },
+  norm(a) {
+    const l = Math.hypot(a[0], a[1], a[2]) || 1;
+    return [a[0] / l, a[1] / l, a[2] / l];
+  },
+};
+
+const M4 = {
+  identity() {
+    const m = new Float32Array(16);
+    m[0] = m[5] = m[10] = m[15] = 1;
+    return m;
+  },
+  multiply(a, b) {
+    const out = new Float32Array(16);
+    for (let c = 0; c < 4; c++) {
+      for (let r = 0; r < 4; r++) {
+        out[c * 4 + r] =
+          a[0 * 4 + r] * b[c * 4 + 0] +
+          a[1 * 4 + r] * b[c * 4 + 1] +
+          a[2 * 4 + r] * b[c * 4 + 2] +
+          a[3 * 4 + r] * b[c * 4 + 3];
+      }
+    }
+    return out;
+  },
+  perspective(fovYRad, aspect, near, far) {
+    const f = 1.0 / Math.tan(fovYRad * 0.5);
+    const nf = 1 / (near - far);
+    const out = new Float32Array(16);
+    out[0] = f / aspect;
+    out[5] = f;
+    out[10] = (far + near) * nf;
+    out[11] = -1;
+    out[14] = (2 * far * near) * nf;
+    return out;
+  },
+  lookAt(eye, target, up) {
+    const z = V3.norm(V3.sub(eye, target));
+    const x = V3.norm(V3.cross(up, z));
+    const y = V3.cross(z, x);
+    const out = new Float32Array(16);
+    out[0] = x[0]; out[1] = y[0]; out[2] = z[0]; out[3] = 0;
+    out[4] = x[1]; out[5] = y[1]; out[6] = z[1]; out[7] = 0;
+    out[8] = x[2]; out[9] = y[2]; out[10] = z[2]; out[11] = 0;
+    out[12] = -V3.dot(x, eye);
+    out[13] = -V3.dot(y, eye);
+    out[14] = -V3.dot(z, eye);
+    out[15] = 1;
+    return out;
+  },
+  scale(x, y, z) {
+    const m = M4.identity();
+    m[0] = x; m[5] = y; m[10] = z;
+    return m;
+  },
+  rotX(a) {
+    const m = M4.identity();
+    const c = Math.cos(a), s = Math.sin(a);
+    m[5] = c; m[6] = s; m[9] = -s; m[10] = c;
+    return m;
+  },
+  rotY(a) {
+    const m = M4.identity();
+    const c = Math.cos(a), s = Math.sin(a);
+    m[0] = c; m[2] = -s; m[8] = s; m[10] = c;
+    return m;
+  },
+  rotZ(a) {
+    const m = M4.identity();
+    const c = Math.cos(a), s = Math.sin(a);
+    m[0] = c; m[1] = s; m[4] = -s; m[5] = c;
+    return m;
+  },
+};
+
+export function projectWorldPoint(pos, vp, viewMatrix, width, height) {
+  const x = pos[0], y = pos[1], z = pos[2];
+  const cx = vp[0] * x + vp[4] * y + vp[8] * z + vp[12];
+  const cy = vp[1] * x + vp[5] * y + vp[9] * z + vp[13];
+  const cz = vp[2] * x + vp[6] * y + vp[10] * z + vp[14];
+  const cw = vp[3] * x + vp[7] * y + vp[11] * z + vp[15];
+  const vz = -(viewMatrix[2] * x + viewMatrix[6] * y + viewMatrix[10] * z + viewMatrix[14]);
+  const invW = cw > 0.0001 ? 1 / cw : 1;
+  const ndcX = cx * invW;
+  const ndcY = cy * invW;
+  return {
+    sx: (ndcX * 0.5 + 0.5) * width,
+    sy: (0.5 - ndcY * 0.5) * height,
+    ndcZ: cz * invW,
+    viewDepth: Math.max(0.5, vz),
+    visible: cw > 0.05,
+  };
+}
+
+export function computeWorldPixelsPerMeter(worldPos, vp, viewMatrix, width, height) {
+  const camUp = [viewMatrix[1], viewMatrix[5], viewMatrix[9]];
+  const p0 = projectWorldPoint(worldPos, vp, viewMatrix, width, height);
+  const p1 = projectWorldPoint(
+    [worldPos[0] + camUp[0], worldPos[1] + camUp[1], worldPos[2] + camUp[2]],
+    vp,
+    viewMatrix,
+    width,
+    height,
+  );
+  return Math.hypot(p1.sx - p0.sx, p1.sy - p0.sy);
+}
+
+function computeCharacterBoundScale(worldPos, vp, viewMatrix, width, height) {
+  const ppm = computeWorldPixelsPerMeter(worldPos, vp, viewMatrix, width, height);
+  return ppm / REF_PPM;
+}
+
+function computeGroundBasis(viewMatrix) {
+  let rx = viewMatrix[0], rz = viewMatrix[8];
+  const rLen = Math.hypot(rx, rz) || 1;
+  rx /= rLen; rz /= rLen;
+  let tx = viewMatrix[2], tz = viewMatrix[10];
+  const tLen = Math.hypot(tx, tz) || 1;
+  tx /= tLen; tz /= tLen;
+  return { rightXZ: [rx, 0, rz], towardXZ: [tx, 0, tz] };
+}
+
+function sampleGroundPoint3D(centerPos, basis, radius, theta) {
+  const c = Math.cos(theta);
+  const s = Math.sin(theta);
+  const baseY = Number.isFinite(centerPos[1]) ? centerPos[1] : 0;
+  return [
+    centerPos[0] + basis.rightXZ[0] * (radius * c) + basis.towardXZ[0] * (radius * s),
+    baseY + FOOT_WORLD_RADII.floorY,
+    centerPos[2] + basis.rightXZ[2] * (radius * c) + basis.towardXZ[2] * (radius * s),
+  ];
+}
+
+function projectGroundArcPoints(centerPos, basis, radius, startTheta, endTheta, segments, vp, viewMatrix, width, height) {
+  const pts = [];
+  for (let i = 0; i <= segments; i++) {
+    const u = i / segments;
+    const th = startTheta + (endTheta - startTheta) * u;
+    pts.push(projectWorldPoint(sampleGroundPoint3D(centerPos, basis, radius, th), vp, viewMatrix, width, height));
+  }
+  return pts;
+}
+
+function computeProjectedFootMetrics(charPos, vp, viewMatrix, width, height) {
+  const basis = computeGroundBasis(viewMatrix);
+  const leftCone = projectWorldPoint(sampleGroundPoint3D(charPos, basis, FOOT_WORLD_RADII.coneBase, Math.PI), vp, viewMatrix, width, height);
+  const rightCone = projectWorldPoint(sampleGroundPoint3D(charPos, basis, FOOT_WORLD_RADII.coneBase, 0), vp, viewMatrix, width, height);
+
+  const leftFac = projectWorldPoint(sampleGroundPoint3D(charPos, basis, FOOT_WORLD_RADII.faction, Math.PI), vp, viewMatrix, width, height);
+  const rightFac = projectWorldPoint(sampleGroundPoint3D(charPos, basis, FOOT_WORLD_RADII.faction, 0), vp, viewMatrix, width, height);
+
+  const leftLbl = projectWorldPoint(
+    sampleGroundPoint3D(charPos, basis, FOOT_WORLD_RADII.labelRadius, Math.PI + FOOT_WORLD_RADII.labelAnglePastEnd),
+    vp, viewMatrix, width, height,
+  );
+  const rightLbl = projectWorldPoint(
+    sampleGroundPoint3D(charPos, basis, FOOT_WORLD_RADII.labelRadius, -FOOT_WORLD_RADII.labelAnglePastEnd),
+    vp, viewMatrix, width, height,
+  );
+  const statusAnchor = projectWorldPoint(
+    sampleGroundPoint3D(charPos, basis, FOOT_WORLD_RADII.hpOuter + 0.12, Math.PI * 0.5),
+    vp, viewMatrix, width, height,
+  );
+
+  return {
+    basis,
+    conePxRx: Math.hypot(rightCone.sx - leftCone.sx, rightCone.sy - leftCone.sy) * 0.5,
+    factionPxRx: Math.hypot(rightFac.sx - leftFac.sx, rightFac.sy - leftFac.sy) * 0.5,
+    leftLbl,
+    rightLbl,
+    statusAnchor,
+  };
+}
+
+// =========================================================================
+// 2. TRUE 3D POLYHEDRA & OFFSCREEN WEBGL1 DICE RENDERER
+// =========================================================================
+function buildPolygonMesh(polygons) {
+  const positions = [];
+  const normals = [];
+  const centers = [];
+  const edgeDists = [];
+
+  for (let p = 0; p < polygons.length; p++) {
+    const verts = polygons[p];
+    const n = verts.length;
+    const cx = verts.reduce((s, v) => s + v[0], 0) / n;
+    const cy = verts.reduce((s, v) => s + v[1], 0) / n;
+    const cz = verts.reduce((s, v) => s + v[2], 0) / n;
+    const center = [cx, cy, cz];
+
+    const e1 = V3.sub(verts[1], verts[0]);
+    const e2 = V3.sub(verts[2], verts[0]);
+    let normal = V3.norm(V3.cross(e1, e2));
+    let ordered = verts;
+    if (V3.dot(normal, center) < 0) {
+      normal = V3.scale(normal, -1);
+      ordered = verts.slice().reverse();
+    }
+
+    if (n === 3) {
+      const bCoords = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+      for (let k = 0; k < 3; k++) {
+        positions.push(ordered[k][0], ordered[k][1], ordered[k][2]);
+        normals.push(normal[0], normal[1], normal[2]);
+        centers.push(center[0], center[1], center[2]);
+        edgeDists.push(bCoords[k][0], bCoords[k][1], bCoords[k][2]);
+      }
+    } else {
+      for (let k = 0; k < n; k++) {
+        const a = ordered[k];
+        const b = ordered[(k + 1) % n];
+        const tri = [center, a, b];
+        const ed = [[1, 1, 1], [1, 1, 0], [1, 1, 0]];
+        for (let j = 0; j < 3; j++) {
+          positions.push(tri[j][0], tri[j][1], tri[j][2]);
+          normals.push(normal[0], normal[1], normal[2]);
+          centers.push(center[0], center[1], center[2]);
+          edgeDists.push(ed[j][0], ed[j][1], ed[j][2]);
+        }
+      }
+    }
+  }
+
+  return {
+    positions: new Float32Array(positions),
+    normals: new Float32Array(normals),
+    centers: new Float32Array(centers),
+    edgeDists: new Float32Array(edgeDists),
+    vertexCount: positions.length / 3,
+  };
+}
+
+function createPolyhedronData(sides) {
+  if (sides === 4) {
+    const s = 1 / Math.sqrt(3);
+    const v = [[s, s, s], [s, -s, -s], [-s, s, -s], [-s, -s, s]];
+    return buildPolygonMesh([
+      [v[0], v[1], v[2]],
+      [v[0], v[3], v[1]],
+      [v[0], v[2], v[3]],
+      [v[1], v[3], v[2]],
+    ]);
+  }
+  if (sides === 6) {
+    const r = 0.72;
+    return buildPolygonMesh([
+      [[-r, -r, r], [r, -r, r], [r, r, r], [-r, r, r]],
+      [[r, -r, -r], [-r, -r, -r], [-r, r, -r], [r, r, -r]],
+      [[-r, r, r], [r, r, r], [r, r, -r], [-r, r, -r]],
+      [[-r, -r, -r], [r, -r, -r], [r, -r, r], [-r, -r, r]],
+      [[r, -r, r], [r, -r, -r], [r, r, -r], [r, r, r]],
+      [[-r, -r, -r], [-r, -r, r], [-r, r, r], [-r, r, -r]],
+    ]);
+  }
+  if (sides === 8) {
+    const v = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    return buildPolygonMesh([
+      [v[2], v[4], v[0]], [v[2], v[0], v[5]], [v[2], v[5], v[1]], [v[2], v[1], v[4]],
+      [v[3], v[0], v[4]], [v[3], v[5], v[0]], [v[3], v[1], v[5]], [v[3], v[4], v[1]],
+    ]);
+  }
+  if (sides === 10 || sides === 16) {
+    const n = sides / 2;
+    const top = [0, 1.0, 0];
+    const bot = [0, -1.0, 0];
+    const h = sides === 10 ? 0.115 : 0.085;
+    const rad = 0.94;
+    const upRing = [];
+    const loRing = [];
+    for (let i = 0; i < n; i++) {
+      const a0 = (i / n) * Math.PI * 2;
+      const a1 = ((i + 0.5) / n) * Math.PI * 2;
+      upRing.push([Math.cos(a0) * rad, h, Math.sin(a0) * rad]);
+      loRing.push([Math.cos(a1) * rad, -h, Math.sin(a1) * rad]);
+    }
+    const polys = [];
+    for (let i = 0; i < n; i++) {
+      const ni = (i + 1) % n;
+      polys.push([top, upRing[ni], loRing[i], upRing[i]]);
+      polys.push([bot, loRing[i], upRing[ni], loRing[ni]]);
+    }
+    return buildPolygonMesh(polys);
+  }
+
+  const phi = (1 + Math.sqrt(5)) / 2;
+  const rawIco = [
+    [-1, phi, 0], [1, phi, 0], [-1, -phi, 0], [1, -phi, 0],
+    [0, -1, phi], [0, 1, phi], [0, -1, -phi], [0, 1, -phi],
+    [phi, 0, -1], [phi, 0, 1], [-phi, 0, -1], [-phi, 0, 1],
+  ].map(V3.norm);
+  const icoFaces = [
+    [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+    [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+    [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+    [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+  ];
+
+  if (sides === 20) {
+    return buildPolygonMesh(icoFaces.map((f) => [rawIco[f[0]], rawIco[f[1]], rawIco[f[2]]]));
+  }
+
+  const faceCentroids = icoFaces.map((f) =>
+    V3.norm(V3.add(V3.add(rawIco[f[0]], rawIco[f[1]]), rawIco[f[2]])),
+  );
+  const dodecaPolys = [];
+  for (let vi = 0; vi < rawIco.length; vi++) {
+    const axis = rawIco[vi];
+    const adj = [];
+    for (let fi = 0; fi < icoFaces.length; fi++) {
+      if (icoFaces[fi].indexOf(vi) >= 0) adj.push(faceCentroids[fi]);
+    }
+    const ref = Math.abs(axis[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+    const u = V3.norm(V3.cross(ref, axis));
+    const w = V3.cross(axis, u);
+    adj.sort((a, b) => Math.atan2(V3.dot(a, w), V3.dot(a, u)) - Math.atan2(V3.dot(b, w), V3.dot(b, u)));
+    dodecaPolys.push(adj);
+  }
+  return buildPolygonMesh(dodecaPolys);
+}
+
+function compileShader(gl, type, src) {
+  const sh = gl.createShader(type);
+  gl.shaderSource(sh, src);
+  gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+    throw new Error('PolyDiceRenderer shader error: ' + gl.getShaderInfoLog(sh));
+  }
+  return sh;
+}
+
+function linkProgram(gl, vsSrc, fsSrc) {
+  const p = gl.createProgram();
+  const vs = compileShader(gl, gl.VERTEX_SHADER, vsSrc);
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSrc);
+  gl.attachShader(p, vs);
+  gl.attachShader(p, fs);
+  gl.linkProgram(p);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    throw new Error('PolyDiceRenderer program link error: ' + gl.getProgramInfoLog(p));
+  }
+  return p;
+}
+
+export class PolyDiceRenderer {
+  constructor() {
+    this.tileSize = 96;
+    this.gridCols = 10;
+    this.gridRows = 10;
+    this.canvas = document.createElement('canvas');
+    this.canvas.width = this.tileSize * this.gridCols;
+    this.canvas.height = this.tileSize * this.gridRows;
+    const gl = this.canvas.getContext('webgl', {
+      alpha: true,
+      antialias: true,
+      premultipliedAlpha: false,
+      preserveDrawingBuffer: true,
+    });
+    this.gl = gl;
+    if (!gl) return;
+
+    const vs = `
+      precision mediump float;
+      attribute vec3 aPos;
+      attribute vec3 aNormal;
+      attribute vec3 aCenter;
+      attribute vec3 aEdge;
+      uniform mat4 uMVP;
+      uniform mat4 uModel;
+      uniform float uExplode;
+      varying vec3 vNormal;
+      varying vec3 vWorldPos;
+      varying vec3 vEdge;
+      void main() {
+        vec3 p = aPos;
+        vec3 n = aNormal;
+        if (uExplode > 0.001) {
+          vec3 local = aPos - aCenter;
+          float ang = uExplode * 4.8;
+          float ca = cos(ang), sa = sin(ang);
+          vec3 rotL = vec3(
+            local.x * ca - local.z * sa,
+            local.y * ca + local.x * sa * 0.4,
+            local.x * sa + local.z * ca
+          ) * max(0.12, 1.0 - uExplode * 0.65);
+          n = normalize(vec3(n.x * ca - n.z * sa, n.y, n.x * sa + n.z * ca));
+          p = aCenter + aNormal * (uExplode * 1.45) + rotL;
+        }
+        vec4 wp = uModel * vec4(p, 1.0);
+        vWorldPos = wp.xyz;
+        vNormal = normalize((uModel * vec4(n, 0.0)).xyz);
+        vEdge = aEdge;
+        gl_Position = uMVP * vec4(p, 1.0);
+      }
+    `;
+    const fs = `
+      precision mediump float;
+      varying vec3 vNormal;
+      varying vec3 vWorldPos;
+      varying vec3 vEdge;
+      uniform vec3 uBaseColor;
+      uniform vec3 uEdgeColor;
+      uniform float uHologram;
+      uniform float uExplode;
+      uniform float uHighlight;
+      void main() {
+        vec3 N = normalize(vNormal);
+        vec3 V = normalize(vec3(0.0, 0.25, 3.2) - vWorldPos);
+        vec3 L1 = normalize(vec3(0.65, 0.95, 0.85));
+        vec3 L2 = normalize(vec3(-0.85, -0.35, 0.65));
+
+        float diff1 = max(dot(N, L1), 0.0);
+        float diff2 = max(dot(N, L2), 0.0) * 0.42;
+        vec3 H1 = normalize(L1 + V);
+        float spec = pow(max(dot(N, H1), 0.0), 28.0) * 0.72;
+        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.3);
+
+        float minEdge = min(vEdge.x, min(vEdge.y, vEdge.z));
+        float edgeLine = 1.0 - smoothstep(0.025, 0.105, minEdge);
+
+        vec3 col = uBaseColor * (0.34 + diff1 * 0.82 + diff2) + vec3(spec);
+        col = mix(col, uEdgeColor * (1.15 + uHighlight * 0.55), edgeLine * 0.92);
+        col += uEdgeColor * fresnel * (0.42 + uHighlight * 0.45);
+
+        float alpha = 1.0;
+        if (uHologram > 0.5) {
+          col = mix(col, uEdgeColor * 1.35 + vec3(0.28), 0.42) + uEdgeColor * fresnel * 0.75;
+          alpha = 0.72 + edgeLine * 0.28;
+        }
+        if (uExplode > 0.001) {
+          col += vec3(1.0, 0.55, 0.2) * uExplode * 0.9;
+          alpha *= clamp(1.0 - uExplode * 1.05, 0.0, 1.0);
+        }
+        gl_FragColor = vec4(col, alpha);
+      }
+    `;
+
+    this.prog = linkProgram(gl, vs, fs);
+    this.loc = {
+      aPos: gl.getAttribLocation(this.prog, 'aPos'),
+      aNormal: gl.getAttribLocation(this.prog, 'aNormal'),
+      aCenter: gl.getAttribLocation(this.prog, 'aCenter'),
+      aEdge: gl.getAttribLocation(this.prog, 'aEdge'),
+      uMVP: gl.getUniformLocation(this.prog, 'uMVP'),
+      uModel: gl.getUniformLocation(this.prog, 'uModel'),
+      uExplode: gl.getUniformLocation(this.prog, 'uExplode'),
+      uBaseColor: gl.getUniformLocation(this.prog, 'uBaseColor'),
+      uEdgeColor: gl.getUniformLocation(this.prog, 'uEdgeColor'),
+      uHologram: gl.getUniformLocation(this.prog, 'uHologram'),
+      uHighlight: gl.getUniformLocation(this.prog, 'uHighlight'),
+    };
+
+    const proj = M4.perspective((34 * Math.PI) / 180, 1.0, 0.2, 20.0);
+    const view = M4.lookAt([0, 0.25, 3.35], [0, 0, 0], [0, 1, 0]);
+    this.vp = M4.multiply(proj, view);
+
+    this.meshes = {};
+    for (const s of DICE_TIERS) {
+      const data = createPolyhedronData(s);
+      this.meshes[s] = {
+        posBuf: this._makeBuf(data.positions),
+        normBuf: this._makeBuf(data.normals),
+        centerBuf: this._makeBuf(data.centers),
+        edgeBuf: this._makeBuf(data.edgeDists),
+        count: data.vertexCount,
+      };
+    }
+  }
+
+  _makeBuf(arr) {
+    const gl = this.gl;
+    const b = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW);
+    return b;
+  }
+
+  renderRequests(requests) {
+    const gl = this.gl;
+    if (!gl || !requests.length) return;
+
+    gl.disable(gl.SCISSOR_TEST);
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    gl.useProgram(this.prog);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.enable(gl.SCISSOR_TEST);
+
+    const maxTiles = this.gridCols * this.gridRows;
+    const count = Math.min(requests.length, maxTiles);
+    for (let i = 0; i < count; i++) {
+      const req = requests[i];
+      const col = i % this.gridCols;
+      const row = Math.floor(i / this.gridCols);
+      const vx = col * this.tileSize;
+      const vy = (this.gridRows - 1 - row) * this.tileSize;
+      req.atlasX = vx;
+      req.atlasY = row * this.tileSize;
+      req.atlasSize = this.tileSize;
+
+      gl.viewport(vx, vy, this.tileSize, this.tileSize);
+      gl.scissor(vx, vy, this.tileSize, this.tileSize);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+
+      const mesh = this.meshes[req.sides] || this.meshes[6];
+      const sc = req.scaleMul || 1.0;
+      let model = M4.multiply(M4.rotY(req.ry), M4.rotX(req.rx));
+      model = M4.multiply(model, M4.rotZ(req.rz));
+      model = M4.multiply(model, M4.scale(sc, sc, sc));
+      const mvp = M4.multiply(this.vp, model);
+
+      gl.uniformMatrix4fv(this.loc.uMVP, false, mvp);
+      gl.uniformMatrix4fv(this.loc.uModel, false, model);
+      gl.uniform1f(this.loc.uExplode, req.explode || 0);
+      gl.uniform3fv(this.loc.uBaseColor, req.baseColor);
+      gl.uniform3fv(this.loc.uEdgeColor, req.edgeColor);
+      gl.uniform1f(this.loc.uHologram, req.hologram ? 1.0 : 0.0);
+      gl.uniform1f(this.loc.uHighlight, req.highlight || 0.0);
+
+      this._bindAttr(this.loc.aPos, mesh.posBuf, 3);
+      this._bindAttr(this.loc.aNormal, mesh.normBuf, 3);
+      this._bindAttr(this.loc.aCenter, mesh.centerBuf, 3);
+      this._bindAttr(this.loc.aEdge, mesh.edgeBuf, 3);
+
+      if (req.hologram) {
+        gl.disable(gl.CULL_FACE);
+      } else {
+        gl.enable(gl.CULL_FACE);
+        gl.cullFace(gl.BACK);
+      }
+      gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
+    }
+    gl.disable(gl.SCISSOR_TEST);
+  }
+
+  _bindAttr(loc, buf, size) {
+    if (loc < 0) return;
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+  }
+
+  dispose() {
+    const gl = this.gl;
+    if (!gl) return;
+    for (const m of Object.values(this.meshes)) {
+      gl.deleteBuffer(m.posBuf);
+      gl.deleteBuffer(m.normBuf);
+      gl.deleteBuffer(m.centerBuf);
+      gl.deleteBuffer(m.edgeBuf);
+    }
+    this.meshes = {};
+    if (this.prog) gl.deleteProgram(this.prog);
+    this.prog = null;
+    this.gl = null;
+  }
+}
+
+// =========================================================================
+// 3. PROCEDURAL WEB AUDIO SYNTHESIZER
+// =========================================================================
+class SoundEngine {
+  constructor(muted = false) {
+    this.enabled = !muted;
+    this.ctx = null;
+    this.noiseBuf = null;
+  }
+
+  setMuted(muted) {
+    this.enabled = !muted;
+    if (this.ctx) {
+      if (muted && this.ctx.state === 'running') {
+        this.ctx.suspend().catch(() => {});
+      } else if (!muted && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+    }
+  }
+
+  unlock() {
+    if (!this.enabled || typeof window === 'undefined') return;
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      this.ctx = new AC();
+      const len = Math.floor(this.ctx.sampleRate * 0.4);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+      this.noiseBuf = buf;
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+  }
+
+  playDiceTick(idx = 0) {
+    if (!this.enabled || !this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    const freq = 580 + (idx % 5) * 95;
+    osc.frequency.setValueAtTime(freq, t);
+    osc.frequency.exponentialRampToValueAtTime(freq * 1.42, t + 0.045);
+    gain.gain.setValueAtTime(0.08, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.07);
+  }
+
+  playProjectBeam() {
+    if (!this.enabled || !this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(420, t);
+    osc.frequency.exponentialRampToValueAtTime(1180, t + 0.14);
+    gain.gain.setValueAtTime(0.07, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.19);
+  }
+
+  playClashClang() {
+    if (!this.enabled || !this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime;
+    const freqs = [1240, 1890, 2760];
+    freqs.forEach((f, i) => {
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = i === 0 ? 'sawtooth' : 'sine';
+      o.frequency.setValueAtTime(f, t);
+      o.frequency.exponentialRampToValueAtTime(f * 0.91, t + 0.24);
+      g.gain.setValueAtTime(0.06 / (i + 1), t);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.25);
+      o.connect(g);
+      g.connect(this.ctx.destination);
+      o.start(t);
+      o.stop(t + 0.26);
+    });
+    if (this.noiseBuf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuf;
+      const flt = this.ctx.createBiquadFilter();
+      flt.type = 'bandpass';
+      flt.frequency.value = 3200;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.14, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+      src.connect(flt);
+      flt.connect(g);
+      g.connect(this.ctx.destination);
+      src.start(t);
+      src.stop(t + 0.1);
+    }
+  }
+
+  playDiceShatter() {
+    if (!this.enabled || !this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime;
+    [1960, 1480, 980].forEach((f, i) => {
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(f, t + i * 0.025);
+      o.frequency.exponentialRampToValueAtTime(f * 0.55, t + i * 0.025 + 0.12);
+      g.gain.setValueAtTime(0.07, t + i * 0.025);
+      g.gain.exponentialRampToValueAtTime(0.001, t + i * 0.025 + 0.13);
+      o.connect(g);
+      g.connect(this.ctx.destination);
+      o.start(t + i * 0.025);
+      o.stop(t + i * 0.025 + 0.14);
+    });
+  }
+
+  playHit(affinity, isMajor) {
+    if (!this.enabled || !this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime;
+    const sub = this.ctx.createOscillator();
+    const sg = this.ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(isMajor ? 165 : 135, t);
+    sub.frequency.exponentialRampToValueAtTime(38, t + (isMajor ? 0.24 : 0.14));
+    sg.gain.setValueAtTime(isMajor ? 0.22 : 0.14, t);
+    sg.gain.exponentialRampToValueAtTime(0.001, t + (isMajor ? 0.26 : 0.16));
+    sub.connect(sg);
+    sg.connect(this.ctx.destination);
+    sub.start(t);
+    sub.stop(t + 0.28);
+
+    if (this.noiseBuf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuf;
+      const flt = this.ctx.createBiquadFilter();
+      flt.type = affinity === 'blunt' ? 'lowpass' : 'highpass';
+      flt.frequency.value = affinity === 'blunt' ? 950 : 1800;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.16, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+      src.connect(flt);
+      flt.connect(g);
+      g.connect(this.ctx.destination);
+      src.start(t);
+      src.stop(t + 0.14);
+    }
+  }
+
+  dispose() {
+    if (this.ctx && typeof this.ctx.close === 'function') {
+      this.ctx.close().catch(() => {});
+    }
+    this.ctx = null;
+    this.noiseBuf = null;
+  }
+}
+
+// =========================================================================
+// 4. CLASH COUNTER VFX (PURE NUMERAL + CRISP IMPACT FLARE, ZERO SMOKE)
+// =========================================================================
+export function createClashVfxInstance(worldPos, clashCount, sceneScale = 1.0, rngFn = Math.random) {
+  const rand = typeof rngFn === 'function' ? rngFn : Math.random;
+  const count = Math.max(1, clashCount || 1);
+  const esc = Math.min(4, count);
+  const sc = sceneScale || 1.0;
+  const sideSign = count % 2 === 1 ? -1 : 1;
+
+  const spawnOffsetX = sideSign * (18 + rand() * 24 + (esc - 1) * 7) * sc;
+  const spawnOffsetY = -(18 + rand() * 24 + (esc - 1) * 6) * sc;
+  const vx = sideSign * (135 + rand() * 110 + (esc - 1) * 36) * sc;
+  const vy = -(115 + rand() * 88 + (esc - 1) * 30) * sc;
+  const tiltAngle = sideSign * (0.11 + rand() * 0.14 + (esc - 1) * 0.032);
+  const angVel = -sideSign * (1.6 + esc * 0.55);
+
+  const baseFontPx = 56 + (esc - 1) * 11;
+  const peakScale = 2.15 + (esc - 1) * 0.28;
+  const maxLife = 0.88 + (esc - 1) * 0.08;
+
+  const sparkBudgetMul = sc < 0.85 ? 0.65 : 1.0;
+  const particleCount = Math.round((16 + esc * 10) * sparkBudgetMul);
+  const particles = [];
+  for (let i = 0; i < particleCount; i++) {
+    const ang = rand() * Math.PI * 2;
+    const spd = (150 + rand() * 280 + esc * 48) * sc;
+    particles.push({
+      kind: 'spark',
+      x: (rand() - 0.5) * 10 * sc,
+      y: (rand() - 0.5) * 10 * sc,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd - 20 * sc,
+      life: 0,
+      maxLife: 0.22 + rand() * 0.22,
+      size: (1.6 + rand() * 2.2) * sc,
+      color: i % 3 === 0 ? '#ffffff' : (i % 2 === 0 ? '#ffe58f' : '#ff9b42'),
+    });
+  }
+
+  const slashCutCount = 2 + esc;
+  const slashCuts = [];
+  for (let i = 0; i < slashCutCount; i++) {
+    slashCuts.push({
+      angle: i === 0 ? 0.56 : (i === 1 ? -0.60 : (rand() - 0.5) * Math.PI),
+      len: (70 + rand() * 42 + esc * 18) * sc,
+      thick: (2.6 + rand() * 2.0 + esc * 0.45) * sc,
+      offset: (rand() - 0.5) * 10 * sc,
+    });
+  }
+
+  const flareRays = 6 + esc * 2;
+  const electricArcCount = esc >= 2 ? (esc * 2 - 1) : 0;
+  const electricArcs = [];
+  for (let i = 0; i < electricArcCount; i++) {
+    const baseA = (i / Math.max(1, electricArcCount)) * Math.PI * 2 + rand() * 0.6;
+    const pts = [];
+    const segs = 5;
+    for (let k = 0; k <= segs; k++) {
+      const frac = k / segs;
+      const rad = (14 + frac * (40 + esc * 11)) * sc;
+      const jitter = k === 0 || k === segs ? 0 : (rand() - 0.5) * 14 * sc;
+      pts.push({
+        x: Math.cos(baseA) * rad - Math.sin(baseA) * jitter,
+        y: Math.sin(baseA) * rad + Math.cos(baseA) * jitter,
+      });
+    }
+    electricArcs.push({ pts, phase: rand() * 6.28 });
+  }
+
+  const afterimages = [
+    { scaleMul: 1.54 + (esc - 1) * 0.08, lagX: -vx * 0.042, lagY: -vy * 0.042, tint: '#ff8c3a', maxT: 0.22 },
+    { scaleMul: 1.26 + (esc - 1) * 0.05, lagX: -vx * 0.020, lagY: -vy * 0.020, tint: '#fff7d6', maxT: 0.15 },
+  ];
+
+  return {
+    type: 'clash_ring',
+    worldPos: worldPos.slice(),
+    clashCount: count,
+    escalation: esc,
+    sceneScale: sc,
+    life: 0,
+    maxLife,
+    ox: spawnOffsetX,
+    oy: spawnOffsetY,
+    vx,
+    vy,
+    tiltAngle,
+    angVel,
+    baseFontPx,
+    peakScale,
+    flareRays,
+    particles,
+    slashCuts,
+    electricArcs,
+    afterimages,
+  };
+}
+
+export function stepClashVfx(vfx, dt) {
+  vfx.life += dt;
+  const drag = Math.exp(-dt * 7.2);
+  vfx.ox += vfx.vx * dt;
+  vfx.oy += vfx.vy * dt;
+  vfx.vx *= drag;
+  vfx.vy *= drag;
+
+  vfx.tiltAngle += vfx.angVel * dt;
+  vfx.angVel *= Math.exp(-dt * 9.5);
+
+  for (let i = vfx.particles.length - 1; i >= 0; i--) {
+    const pt = vfx.particles[i];
+    pt.life += dt;
+    pt.x += pt.vx * dt;
+    pt.y += pt.vy * dt;
+    pt.vy += 420 * vfx.sceneScale * dt;
+    pt.vx *= Math.exp(-dt * 2.1);
+  }
+}
+
+function evalClashCounterMotion(normT, peakScaleOverride) {
+  const t = Math.max(0, Math.min(1, normT));
+  const peak = peakScaleOverride || 2.48;
+  let scale = 1.0;
+  let shakeAmp = 0;
+  if (t < 0.09) {
+    const k = t / 0.09;
+    scale = peak - k * 0.34;
+    shakeAmp = 1.0;
+  } else if (t < 0.21) {
+    const k = (t - 0.09) / 0.12;
+    const start = peak - 0.34;
+    scale = start - k * (start - 0.84);
+    shakeAmp = 0.85 * (1 - k * 0.3);
+  } else if (t < 0.35) {
+    const k = (t - 0.21) / 0.14;
+    scale = 0.84 + Math.sin(k * Math.PI * 0.5) * 0.36;
+    shakeAmp = 0.45 * (1 - k);
+  } else if (t < 0.52) {
+    const k = (t - 0.35) / 0.17;
+    scale = 1.20 - k * 0.24 + Math.sin(k * Math.PI) * 0.05;
+    shakeAmp = 0.12 * (1 - k);
+  } else {
+    const k = (t - 0.52) / 0.48;
+    scale = 0.98 + Math.min(0.04, k * 0.08);
+    shakeAmp = 0;
+  }
+  const alpha = t < 0.72 ? 1.0 : Math.max(0, 1 - (t - 0.72) / 0.28);
+  return { scale, shakeAmp, alpha };
+}
+
+// =========================================================================
+// 5. SNAPSHOT / EVENT NORMALIZATION HELPERS
+// =========================================================================
+function hexToRgb01(hex) {
+  const h = String(hex || '#ff7a5c').replace('#', '');
+  if (h.length < 6) return [1, 0.5, 0.35];
+  return [
+    parseInt(h.slice(0, 2), 16) / 255,
+    parseInt(h.slice(2, 4), 16) / 255,
+    parseInt(h.slice(4, 6), 16) / 255,
+  ];
+}
+
+function tierToSides(tier) {
+  const idx = Math.max(1, Math.min(DICE_TIERS.length, Number(tier) || 1)) - 1;
+  return DICE_TIERS[idx];
+}
+
+function nearestDieSides(span) {
+  let best = DICE_TIERS[0];
+  let bestDiff = Infinity;
+  for (const s of DICE_TIERS) {
+    const d = Math.abs(s - span);
+    if (d < bestDiff) {
+      bestDiff = d;
+      best = s;
+    }
+  }
+  return best;
+}
+
+function normalizeDieSpec(rawDie, idx = 0) {
+  const d = rawDie || {};
+  const dmgType = d.dmgType || d.kind || d.type || 'slash';
+  let sides = Number(d.sides || d.faces) || 0;
+  let overflowCount = Array.isArray(d.overflow)
+    ? d.overflow.length
+    : (Number(d.overflowCount ?? d.overflow) || 0);
+  if (!sides && typeof d.level === 'number') {
+    if (d.level > 7) {
+      sides = 20;
+      overflowCount = Math.max(overflowCount, d.level - 7);
+    } else {
+      sides = tierToSides(d.level);
+    }
+  }
+  const base = Number(d.base ?? d.flatMod ?? 0) || 0;
+  const strength = Number(d.strength || 0) || 0;
+  let minVal = d.rangeMin !== undefined
+    ? Number(d.rangeMin)
+    : (d.min !== undefined ? Number(d.min) : (1 + base + overflowCount + strength));
+  let maxVal = d.rangeMax !== undefined
+    ? Number(d.rangeMax)
+    : (d.max !== undefined ? Number(d.max) : ((sides || 6) + base + overflowCount * 4 + strength));
+  if (!sides) {
+    sides = nearestDieSides(Math.max(4, maxVal - minVal + 1));
+  }
+  if (minVal > maxVal) {
+    const t = minVal;
+    minVal = maxVal;
+    maxVal = t;
+  }
+
+  const finalVal = d.final ?? d.value ?? d.rolled ?? null;
+  return {
+    id: d.id || `die_${idx}_${sides}`,
+    homeSlotIdx: d.homeSlotIdx ?? idx,
+    sides,
+    dmgType,
+    isOverflow: Boolean(d.isOverflow || overflowCount > 0),
+    overflowCount,
+    min: Math.round(minVal),
+    max: Math.round(maxVal),
+    rangeLabel: `${Math.round(minVal)}~${Math.round(maxVal)}`,
+    value: finalVal !== null ? Number(finalVal) : 0,
+    showNumber: false,
+    locked: false,
+    inBar: true,
+    rolling: false,
+    rollSettled: false,
+    shattering: false,
+    shatterT: 0,
+    popT: 0,
+    rx: 0.35 + idx * 0.6,
+    ry: 0.45 + idx * 0.8,
+    rz: 0.18 * idx,
+    spinX: 11 + idx * 2.1,
+    spinY: 14 + idx * 1.7,
+    spinZ: 7 + idx * 1.4,
+  };
+}
+
+function resolveAgentPosition(agent) {
+  const p = agent.position || agent.pos;
+  if (Array.isArray(p)) {
+    return [
+      Number(p[0]) || 0,
+      p.length >= 3 && Number.isFinite(Number(p[1])) ? Number(p[1]) : SIM_CONFIG.SIDEWALK_Y,
+      Number(p.length >= 3 ? p[2] : p[1]) || 0,
+    ];
+  }
+  if (p && typeof p === 'object') {
+    const y = Number.isFinite(Number(p.y)) && p.z !== undefined ? Number(p.y) : SIM_CONFIG.SIDEWALK_Y;
+    return [Number(p.x) || 0, y, Number(p.z ?? p.y) || 0];
+  }
+  return [
+    Number(agent.x) || 0,
+    Number.isFinite(Number(agent.y)) ? Number(agent.y) : SIM_CONFIG.SIDEWALK_Y,
+    Number(agent.z) || 0,
+  ];
+}
+
+function resolveAgentSideIsAlly(agent, factionPresets = FACTION_PRESETS) {
+  if (agent.side === 'ally') return true;
+  if (agent.side === 'enemy') return false;
+  const fid = agent.factionId || TEAM_FACTION_MAP[agent.team] || agent.team;
+  if (fid === 'f1' || fid === 'A') return true;
+  const idx = factionPresets.findIndex((f) => f.id === fid);
+  return idx <= 0;
+}
+
+function getAgentFactionPalette(agent) {
+  const isAlly = resolveAgentSideIsAlly(agent);
+  const fid = agent.factionId || TEAM_FACTION_MAP[agent.team] || agent.team;
+  const preset = FACTION_PRESETS.find((f) => f.id === fid);
+  if (preset && preset.id === 'f3') {
+    return { isAlly, main: '#fbbf24', inner: 'rgba(254, 240, 138, 0.5)', ticks: 'rgba(251, 191, 36, 0.8)', hpA: '#b45309', hpB: '#f59e0b', hpC: '#fde68a', hpText: '#fef3c7' };
+  }
+  if (preset && preset.id === 'f4') {
+    return { isAlly, main: '#2ec4b6', inner: 'rgba(153, 246, 228, 0.5)', ticks: 'rgba(46, 196, 182, 0.8)', hpA: '#0f766e', hpB: '#14b8a6', hpC: '#99f6e4', hpText: '#ccfbf1' };
+  }
+  if (isAlly) {
+    return {
+      isAlly: true,
+      main: '#4ec8ff',
+      inner: 'rgba(166, 232, 255, 0.48)',
+      ticks: 'rgba(114, 216, 255, 0.78)',
+      hpA: '#148c6b',
+      hpB: '#2cd89d',
+      hpC: '#7cfad0',
+      hpText: '#9efee0',
+    };
+  }
+  return {
+    isAlly: false,
+    main: '#ff444c',
+    inner: 'rgba(255, 162, 162, 0.48)',
+    ticks: 'rgba(255, 108, 108, 0.78)',
+    hpA: '#8c1320',
+    hpB: '#e22c38',
+    hpC: '#ff685e',
+    hpText: '#ffb0b0',
+  };
+}
+
+function getActiveStatuses(agent) {
+  const out = [];
+  const st = agent.statuses || {};
+  for (let i = 0; i < STATUS_ARCHETYPES.length; i++) {
+    const key = STATUS_ARCHETYPES[i];
+    let count = 0;
+    if (key === 'tremor') {
+      count = st.tremor ?? agent.tremorStacks ?? 0;
+    } else if (key === 'wound') {
+      count = st.wound ?? st.rupture ?? 0;
+    } else if (key === 'poise') {
+      count = st.poise ?? st.focus ?? 0;
+    } else {
+      count = st[key] || 0;
+    }
+    if (count > 0) {
+      out.push({ id: key, count: Math.floor(count) });
+    }
+  }
+  return out;
+}
+
+function lookupSkillDiceFromArchetypes(agent, skillName) {
+  if (!agent) return null;
+  const archId = agent.archetypeId;
+  const candidates = archId
+    ? AGENT_ARCHETYPES.filter((a) => a.id === archId)
+    : AGENT_ARCHETYPES;
+  for (const arch of candidates) {
+    if (!arch.skills) continue;
+    for (const sk of Object.values(arch.skills)) {
+      if (sk.name === skillName && Array.isArray(sk.dice)) {
+        return sk.dice.map((d, idx) => normalizeDieSpec(d, idx));
+      }
+    }
+  }
+  return null;
+}
+
+// =========================================================================
+// 6. CLASH OVERLAY ENGINE
+// =========================================================================
+export class ClashOverlay {
+  constructor(canvas2dEl, options = {}) {
+    if (!canvas2dEl) {
+      throw new Error('ClashOverlay requires a valid 2D canvas element');
+    }
+    this.canvas = canvas2dEl;
+    this.ctx = canvas2dEl.getContext('2d');
+    this.options = options;
+
+    this.width = options.width || canvas2dEl.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280) || 1280;
+    this.height = options.height || canvas2dEl.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 720) || 720;
+    this.dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+
+    this.diceRenderer = new PolyDiceRenderer();
+    this.sound = new SoundEngine(Boolean(options.muted));
+
+    this.agents = new Map();
+    this.exchanges = new Map();
+    this.sparks = [];
+    this.slashes = [];
+    this.popups = [];
+    this._elapsed = 0;
+
+    this.resize(this.width, this.height);
+
+    this._onUnlockAudio = () => this.sound.unlock();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pointerdown', this._onUnlockAudio, { passive: true });
+      window.addEventListener('keydown', this._onUnlockAudio, { passive: true });
+    }
+  }
+
+  resize(width, height) {
+    const w = Math.max(1, Math.round(width));
+    const h = Math.max(1, Math.round(height));
+    this.width = w;
+    this.height = h;
+    this.dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    this.canvas.width = Math.max(1, Math.round(w * this.dpr));
+    this.canvas.height = Math.max(1, Math.round(h * this.dpr));
+  }
+
+  setMuted(muted) {
+    this.sound.setMuted(Boolean(muted));
+  }
+
+  _ensureAgentState(a) {
+    const pos = resolveAgentPosition(a);
+    const maxHp = Math.max(1, Number(a.maxHp) || 100);
+    const hp = Math.max(0, Number(a.hp ?? maxHp));
+    const maxBalance = Math.max(1, Number(a.maxBalance) || 100);
+    const balance = Math.max(0, Number(a.balance ?? maxBalance));
+    const staggered = Boolean(a.staggered || a.broken || a.isStaggered);
+    const retreated = Boolean(a.retreated || a.alive === false || a.hidden);
+
+    let st = this.agents.get(a.id);
+    if (!st) {
+      st = {
+        id: a.id,
+        name: a.name || String(a.id),
+        archetypeId: a.archetypeId || null,
+        factionId: a.factionId || TEAM_FACTION_MAP[a.team] || a.team || 'f1',
+        team: a.team || null,
+        side: a.side || null,
+        pos,
+        hp,
+        maxHp,
+        displayHp: hp,
+        lagHp: hp,
+        hpLagDelay: 0,
+        balance,
+        maxBalance,
+        displayBalance: balance,
+        lagBalance: balance,
+        balLagDelay: 0,
+        staggered,
+        retreated,
+        hitFlash: 0,
+        statuses: a.statuses ? { ...a.statuses } : {},
+        tremorStacks: a.tremorStacks ?? a.statuses?.tremor ?? 0,
+        palette: getAgentFactionPalette(a),
+      };
+      this.agents.set(a.id, st);
+    } else {
+      st.name = a.name || st.name;
+      st.archetypeId = a.archetypeId || st.archetypeId;
+      st.factionId = a.factionId || TEAM_FACTION_MAP[a.team] || a.team || st.factionId;
+      st.team = a.team || st.team;
+      st.side = a.side || st.side;
+      st.palette = getAgentFactionPalette(a);
+      st.pos = pos;
+
+      if (hp < st.hp - 0.05) {
+        st.hpLagDelay = 0.24;
+        st.hitFlash = 1.0;
+      }
+      if (balance < st.balance - 0.05) {
+        st.balLagDelay = 0.24;
+      }
+
+      // Snap on redeploy
+      if (st.retreated && !retreated) {
+        st.displayHp = hp;
+        st.lagHp = hp;
+        st.displayBalance = balance;
+        st.lagBalance = balance;
+      }
+
+      st.hp = hp;
+      st.maxHp = maxHp;
+      st.balance = balance;
+      st.maxBalance = maxBalance;
+      st.staggered = staggered;
+      st.retreated = retreated;
+      if (a.statuses) st.statuses = { ...a.statuses };
+      st.tremorStacks = a.tremorStacks ?? a.statuses?.tremor ?? st.tremorStacks;
+    }
+    return st;
+  }
+
+  _createFighterModule(agentId, opponentId, skillName, diceSpecs = [], affinity = 'slash') {
+    const agent = this.agents.get(agentId);
+    const rawDice = Array.isArray(diceSpecs) && diceSpecs.length > 0
+      ? diceSpecs
+      : (lookupSkillDiceFromArchetypes(agent, skillName) || []);
+    const barDice = rawDice.map((d, idx) => normalizeDieSpec(d, idx));
+    const firstDmgType = barDice[0]?.dmgType || affinity || 'slash';
+
+    return {
+      agentId,
+      opponentId: opponentId || null,
+      name: agent?.name || String(agentId),
+      skillName: skillName || '交锋',
+      affinity: AFFINITY_STYLES[firstDmgType] ? firstDmgType : 'slash',
+      barDice,
+      initialDiceCount: Math.max(1, barDice.length),
+      clashLocked: false,
+      ringState: {
+        flowActive: true,
+        flowPhase: 0,
+        mode: 'empty',
+        dieRef: null,
+        fromSlotIdx: -1,
+        sides: 6,
+        isOverflow: false,
+        value: 0,
+        showNumber: false,
+        progress: 0,
+        rolling: false,
+        consumeT: 0,
+        flashT: 0,
+        rx: 0.4,
+        ry: 0.6,
+        rz: 0.2,
+      },
+      effectBanner: {
+        visible: false,
+        text: '',
+        color: '#ff9688',
+        t: 0,
+        isMajor: false,
+      },
+      hitDamageIcon: {
+        visible: false,
+        dmgType: 'slash',
+        t: 0,
+      },
+    };
+  }
+
+  _getOrCreateExchange(exId, sourceId, targetId, opts = {}) {
+    let ex = this.exchanges.get(exId);
+    if (!ex) {
+      ex = {
+        id: exId,
+        sourceId,
+        targetId: targetId || null,
+        unopposed: Boolean(opts.unopposed),
+        clashCount: Number(opts.clashCount) || 0,
+        fighters: new Map(),
+        animQueue: [],
+        activeBeat: null,
+        beatPhase: 'IDLE',
+        beatT: 0,
+        hitTriggered: false,
+        strikeCounter: 0,
+        idleTimer: 0,
+        closing: false,
+      };
+      this.exchanges.set(exId, ex);
+    }
+    if (sourceId && !ex.fighters.has(sourceId)) {
+      ex.fighters.set(
+        sourceId,
+        this._createFighterModule(sourceId, targetId, opts.skillName, opts.leftDice),
+      );
+    }
+    if (targetId && !ex.unopposed && opts.replySkillName && !ex.fighters.has(targetId)) {
+      ex.fighters.set(
+        targetId,
+        this._createFighterModule(targetId, sourceId, opts.replySkillName, opts.rightDice),
+      );
+    }
+    return ex;
+  }
+
+  syncSnapshot(snapshot, events = []) {
+    if (!snapshot || typeof snapshot !== 'object') return;
+
+    const agentList = Array.isArray(snapshot.agents)
+      ? snapshot.agents
+      : (Array.isArray(snapshot.actors) ? snapshot.actors : []);
+
+    const seenAgents = new Set();
+    for (const a of agentList) {
+      if (!a || a.id == null) continue;
+      seenAgents.add(a.id);
+      this._ensureAgentState(a);
+    }
+    for (const id of this.agents.keys()) {
+      if (!seenAgents.has(id)) {
+        this.agents.delete(id);
+      }
+    }
+
+    // Ingest discrete combat events into per-exchange choreography queues
+    if (Array.isArray(events)) {
+      for (const ev of events) {
+        if (!ev || !ev.type) continue;
+        this._ingestEvent(ev);
+      }
+    }
+
+    // Reconcile snapshot.exchanges (handles mid-clash sync or snapshot-only updates)
+    if (Array.isArray(snapshot.exchanges)) {
+      const activeSnapIds = new Set();
+      for (const sx of snapshot.exchanges) {
+        if (!sx || sx.id == null) continue;
+        activeSnapIds.add(sx.id);
+        const sourceId = sx.attackerId ?? sx.sourceId ?? sx.leftId ?? sx.actorId ?? sx.actor;
+        const targetId = sx.defenderId ?? sx.targetId ?? sx.rightId;
+        const unopposed = sx.unopposed !== undefined ? Boolean(sx.unopposed) : (sx.type === 'oneSided');
+        const skillName = sx.attackerSkill?.name ?? sx.skillName ?? sx.skill ?? sx.leftSkill;
+        const replySkillName = sx.defenderSkill?.name ?? sx.replySkillName ?? sx.reply ?? sx.rightSkill;
+        const rawLeftDice = Array.isArray(sx.attackerSkill?.dice)
+          ? sx.attackerSkill.dice.filter((d) => !d.shattered && !d.spent)
+          : sx.leftDice;
+        const rawRightDice = Array.isArray(sx.defenderSkill?.dice)
+          ? sx.defenderSkill.dice.filter((d) => !d.shattered && !d.spent)
+          : sx.rightDice;
+
+        const ex = this._getOrCreateExchange(sx.id, sourceId, targetId, {
+          unopposed,
+          skillName,
+          replySkillName,
+          leftDice: rawLeftDice,
+          rightDice: rawRightDice,
+          clashCount: sx.clashCount,
+        });
+        ex.idleTimer = 0;
+
+        // Refresh skill/dice metadata if empty
+        const fSrc = sourceId ? ex.fighters.get(sourceId) : null;
+        if (fSrc) {
+          if (skillName) fSrc.skillName = skillName;
+          if (Array.isArray(rawLeftDice) && fSrc.barDice.length === 0 && !ex.activeBeat && ex.animQueue.length === 0) {
+            fSrc.barDice = rawLeftDice.map((d, i) => normalizeDieSpec(d, i));
+            fSrc.initialDiceCount = Math.max(1, fSrc.barDice.length);
+          }
+        }
+        const fTgt = targetId ? ex.fighters.get(targetId) : null;
+        if (fTgt) {
+          if (replySkillName) fTgt.skillName = replySkillName;
+          if (Array.isArray(rawRightDice) && fTgt.barDice.length === 0 && !ex.activeBeat && ex.animQueue.length === 0) {
+            fTgt.barDice = rawRightDice.map((d, i) => normalizeDieSpec(d, i));
+            fTgt.initialDiceCount = Math.max(1, fTgt.barDice.length);
+          }
+        }
+      }
+
+      for (const [exId, ex] of this.exchanges) {
+        if (!activeSnapIds.has(exId) && !ex.activeBeat && ex.animQueue.length === 0) {
+          ex.closing = true;
+        }
+      }
+    }
+  }
+
+  _ingestEvent(ev) {
+    const actorId = ev.actorId ?? ev.actor ?? null;
+    const targetId = ev.targetId ?? ev.target ?? null;
+    const exId = ev.exchangeId ?? ev.exchange ?? (actorId && targetId ? `adhoc_${actorId}_${targetId}` : null);
+    const skillName = ev.skillName ?? ev.skill ?? null;
+    const replySkillName = ev.replySkillName ?? ev.reply ?? null;
+
+    if (ev.type === 'retreat' && actorId != null) {
+      for (const [id, ex] of this.exchanges) {
+        if (ex.sourceId === actorId || ex.targetId === actorId || ex.fighters.has(actorId)) {
+          this.exchanges.delete(id);
+        }
+      }
+      return;
+    }
+
+    if (ev.type === 'engage' && exId != null) {
+      const leftDice = ev.attackerDice ?? ev.leftDice ?? ev.dice;
+      const rightDice = ev.defenderDice ?? ev.rightDice;
+      const ex = this._getOrCreateExchange(exId, actorId, targetId, {
+        unopposed: ev.unopposed,
+        skillName,
+        replySkillName,
+        leftDice,
+        rightDice,
+      });
+      ex.unopposed = Boolean(ev.unopposed);
+      ex.closing = false;
+      ex.idleTimer = 0;
+      const fA = ex.fighters.get(actorId);
+      if (fA && skillName) fA.skillName = skillName;
+      if (targetId && replySkillName && !ex.unopposed) {
+        if (!ex.fighters.has(targetId)) {
+          ex.fighters.set(targetId, this._createFighterModule(targetId, actorId, replySkillName, rightDice));
+        } else {
+          ex.fighters.get(targetId).skillName = replySkillName;
+        }
+      }
+      return;
+    }
+
+    if (ev.type === 'clash' && exId != null) {
+      const leftDice = ev.attackerDice ?? ev.leftDice;
+      const rightDice = ev.defenderDice ?? ev.rightDice;
+      const leftRolls = ev.attackerRolls ?? ev.left ?? [];
+      const rightRolls = ev.defenderRolls ?? ev.right ?? [];
+      const leftScore = ev.attackerScore ?? ev.leftScore;
+      const rightScore = ev.defenderScore ?? ev.rightScore;
+      const winner = ev.winnerId ?? ev.winner ?? null;
+      const leftLocked = Boolean(ev.attackerLocked ?? ev.leftLocked);
+      const rightLocked = Boolean(ev.defenderLocked ?? ev.rightLocked);
+
+      const ex = this._getOrCreateExchange(exId, actorId, targetId, {
+        leftDice,
+        rightDice,
+      });
+      ex.closing = false;
+      ex.idleTimer = 0;
+
+      // Ensure both fighters exist & have barDice populated
+      for (const [fid, oppId, diceArr] of [
+        [actorId, targetId, leftDice],
+        [targetId, actorId, rightDice],
+      ]) {
+        if (!fid) continue;
+        let fm = ex.fighters.get(fid);
+        if (!fm) {
+          fm = this._createFighterModule(fid, oppId, null, diceArr);
+          ex.fighters.set(fid, fm);
+        } else if (fm.barDice.length === 0 && Array.isArray(diceArr) && diceArr.length > 0) {
+          fm.barDice = diceArr.map((d, i) => normalizeDieSpec(d, i));
+          fm.initialDiceCount = Math.max(1, fm.barDice.length);
+          fm.affinity = AFFINITY_STYLES[fm.barDice[0]?.dmgType] ? fm.barDice[0].dmgType : fm.affinity;
+        }
+      }
+
+      ex.animQueue.push({
+        kind: 'clash',
+        leftId: actorId,
+        rightId: targetId,
+        leftRolls,
+        rightRolls,
+        leftDice: leftDice || [],
+        rightDice: rightDice || [],
+        leftScore,
+        rightScore,
+        leftLocked,
+        rightLocked,
+        winner,
+        clashCount: ev.clashCount || null,
+      });
+      return;
+    }
+
+    if (ev.type === 'hit' && exId != null) {
+      const ex = this._getOrCreateExchange(exId, actorId, targetId, {
+        unopposed: true,
+        skillName,
+        leftDice: ev.die ? [ev.die] : undefined,
+      });
+      ex.closing = false;
+      ex.idleTimer = 0;
+
+      let fm = ex.fighters.get(actorId);
+      if (!fm) {
+        fm = this._createFighterModule(actorId, targetId, skillName, ev.die ? [ev.die] : []);
+        ex.fighters.set(actorId, fm);
+      } else if (fm.barDice.length === 0 && ev.die) {
+        fm.barDice = [normalizeDieSpec(ev.die, 0)];
+        fm.initialDiceCount = Math.max(1, fm.barDice.length);
+      }
+      if (skillName) fm.skillName = skillName;
+
+      let totalMult = Number(ev.totalMult) || 1;
+      if (ev.zones && typeof ev.zones === 'object') {
+        totalMult = Object.values(ev.zones).reduce((acc, v) => acc * (Number(v) || 1), 1);
+      }
+
+      const critical = Boolean(ev.crit ?? ev.critical);
+      const dmgType = ev.dmgType || ev.kind || ev.die?.kind || ev.die?.dmgType || 'slash';
+
+      ex.animQueue.push({
+        kind: 'hit',
+        attackerId: actorId,
+        targetId,
+        roll: Number(ev.roll ?? ev.die?.final ?? 1),
+        die: ev.die || null,
+        dmgType,
+        damage: Number(ev.damage) || 0,
+        shock: Number(ev.shock) || 0,
+        critical,
+        triggeredStagger: Boolean(ev.triggeredStagger),
+        totalMult,
+        effectText: ev.effectText || (ev.triggeredStagger ? '失衡！' : (critical ? '暴击命中' : '命中')),
+      });
+      return;
+    }
+
+    if ((ev.type === 'finish' || ev.type === 'stalemate') && exId != null) {
+      const ex = this.exchanges.get(exId);
+      if (ex) {
+        ex.animQueue.push({ kind: 'finish' });
+      }
+    }
+  }
+
+  _stepExchangeChoreography(ex, dt) {
+    const speedBoost = ex.animQueue.length > 2 ? 1.85 : (ex.animQueue.length > 0 ? 1.35 : 1.0);
+    const stepDt = dt * speedBoost;
+
+    // Step passive animations on all fighter modules in this exchange
+    for (const fm of ex.fighters.values()) {
+      fm.ringState.flashT = Math.max(0, fm.ringState.flashT - dt * 2.8);
+      if (fm.ringState.flowActive) {
+        fm.ringState.flowPhase += dt * 4.2;
+      }
+      if (fm.effectBanner.visible) fm.effectBanner.t += dt;
+      if (fm.hitDamageIcon.visible) fm.hitDamageIcon.t += dt;
+
+      for (let i = 0; i < fm.barDice.length; i++) {
+        const d = fm.barDice[i];
+        d.popT = Math.max(0, d.popT - dt * 4.5);
+        if (d.rolling) {
+          d.rx += d.spinX * dt;
+          d.ry += d.spinY * dt;
+          d.rz += d.spinZ * dt;
+        } else if (d.shattering) {
+          d.rx += 4.5 * dt;
+          d.ry += 6.0 * dt;
+        } else {
+          d.ry += 0.55 * dt;
+          d.rx = 0.36 + Math.sin(d.ry * 0.7 + i) * 0.12;
+        }
+      }
+
+      if (fm.ringState.mode !== 'empty') {
+        if (fm.ringState.rolling) {
+          fm.ringState.rx += 15.5 * dt;
+          fm.ringState.ry += 19.2 * dt;
+          fm.ringState.rz += 10.4 * dt;
+        } else {
+          fm.ringState.ry += 0.85 * dt;
+        }
+      }
+    }
+
+    // Pop next beat if idle
+    if (!ex.activeBeat) {
+      if (ex.animQueue.length > 0) {
+        const nextBeat = ex.animQueue.shift();
+        if (nextBeat.kind === 'finish') {
+          ex.closing = true;
+          return;
+        }
+        this._beginBeat(ex, nextBeat);
+      } else {
+        ex.idleTimer += dt;
+        if (ex.closing || ex.idleTimer > 4.5) {
+          this.exchanges.delete(ex.id);
+        }
+        return;
+      }
+    }
+
+    const beat = ex.activeBeat;
+    ex.beatT += stepDt;
+
+    if (beat.kind === 'clash') {
+      const fL = ex.fighters.get(beat.leftId);
+      const fR = ex.fighters.get(beat.rightId);
+      const fighters = [fL, fR].filter(Boolean);
+
+      if (ex.beatPhase === 'CLASH_ROLL') {
+        const STAGGER = 0.08;
+        const ROLL_DUR = 0.16;
+        let allSettled = true;
+        for (const [sideIdx, f] of [[0, fL], [1, fR]]) {
+          if (!f) continue;
+          const locked = sideIdx === 0 ? beat.leftLocked : beat.rightLocked;
+          const rolls = sideIdx === 0 ? beat.leftRolls : beat.rightRolls;
+          const diceMeta = sideIdx === 0 ? beat.leftDice : beat.rightDice;
+          if (locked) continue;
+
+          for (let i = 0; i < f.barDice.length; i++) {
+            const d = f.barDice[i];
+            const startAt = i * STAGGER;
+            const settleAt = startAt + ROLL_DUR;
+            if (ex.beatT >= startAt && !d.rollStarted) {
+              d.rollStarted = true;
+              d.rolling = true;
+              d.showNumber = false;
+            }
+            if (ex.beatT >= settleAt && !d.rollSettled) {
+              const targetVal = rolls[i] ?? diceMeta[i]?.final ?? d.min;
+              d.value = Math.round(targetVal);
+              d.showNumber = true;
+              d.rolling = false;
+              d.rollSettled = true;
+              d.popT = 1.0;
+              this.sound.playDiceTick(i);
+            }
+            if (!d.rollSettled) allSettled = false;
+          }
+        }
+        if (allSettled && ex.beatT >= 0.14) {
+          this._startClashProject(ex, beat);
+        }
+      } else if (ex.beatPhase === 'CLASH_PROJECT') {
+        const DUR = 0.24;
+        const p = Math.min(1, ex.beatT / DUR);
+        for (const f of fighters) {
+          f.ringState.progress = p;
+          f.ringState.showNumber = p >= 0.42;
+        }
+        if (ex.beatT >= DUR) {
+          ex.beatPhase = 'CLASH_IMPACT';
+          ex.beatT = 0;
+          ex.hitTriggered = false;
+        }
+      } else if (ex.beatPhase === 'CLASH_IMPACT') {
+        const DUR = 0.24;
+        if (!ex.hitTriggered && ex.beatT >= 0.06) {
+          ex.hitTriggered = true;
+          ex.clashCount = beat.clashCount || (ex.clashCount + 1);
+          const aPos = this.agents.get(beat.leftId)?.pos || [0, SIM_CONFIG.SIDEWALK_Y, 0];
+          const bPos = this.agents.get(beat.rightId)?.pos || aPos;
+          const midPos = [
+            (aPos[0] + bPos[0]) * 0.5,
+            (aPos[1] + bPos[1]) * 0.5 + 1.25,
+            (aPos[2] + bPos[2]) * 0.5,
+          ];
+          this.slashes.push(createClashVfxInstance(midPos, ex.clashCount, 0.88, Math.random));
+          this.sound.playClashClang();
+          for (const f of fighters) f.ringState.flashT = 1.0;
+        }
+        if (ex.beatT >= DUR) {
+          ex.beatPhase = 'CLASH_SHATTER';
+          ex.beatT = 0;
+          const loserId = beat.winner ? (beat.winner === beat.leftId ? beat.rightId : beat.leftId) : null;
+          const loser = loserId ? ex.fighters.get(loserId) : null;
+          if (loser && loser.barDice[0]) {
+            loser.barDice[0].shattering = true;
+            loser.barDice[0].shatterT = 0;
+            this.sound.playDiceShatter();
+          }
+        }
+      } else if (ex.beatPhase === 'CLASH_SHATTER') {
+        const DUR = beat.winner ? 0.26 : 0.16;
+        const loserId = beat.winner ? (beat.winner === beat.leftId ? beat.rightId : beat.leftId) : null;
+        const loser = loserId ? ex.fighters.get(loserId) : null;
+        if (loser && loser.barDice[0]) {
+          loser.barDice[0].shattering = true;
+          loser.barDice[0].shatterT = Math.min(1, ex.beatT / DUR);
+        }
+        if (ex.beatT >= DUR) {
+          if (loser) {
+            loser.barDice.shift();
+            loser.ringState.mode = 'empty';
+            loser.ringState.dieRef = null;
+            if (loser.barDice.length === 0) {
+              loser.ringState.flowActive = false;
+            }
+          }
+          const winner = beat.winner ? ex.fighters.get(beat.winner) : null;
+          if (winner && (!loser || loser.barDice.length === 0)) {
+            winner.ringState.mode = 'empty';
+            winner.ringState.dieRef = null;
+          }
+          ex.activeBeat = null;
+          ex.beatPhase = 'IDLE';
+        }
+      }
+      return;
+    }
+
+    if (beat.kind === 'hit') {
+      const attacker = ex.fighters.get(beat.attackerId);
+      const defender = this.agents.get(beat.targetId);
+      if (!attacker) {
+        ex.activeBeat = null;
+        ex.beatPhase = 'IDLE';
+        return;
+      }
+
+      if (ex.beatPhase === 'ATTACK_ENTER') {
+        const DUR = 0.18;
+        attacker.effectBanner.visible = false;
+        attacker.hitDamageIcon.visible = false;
+        attacker.ringState.progress = Math.min(1, ex.beatT / DUR);
+        if (ex.beatT >= DUR) {
+          const die = attacker.barDice[0] || normalizeDieSpec(beat.die, 0);
+          die.value = Math.round(beat.roll);
+          attacker.ringState.value = die.value;
+          attacker.ringState.rolling = false;
+          attacker.ringState.showNumber = true;
+          attacker.ringState.flashT = 0.9;
+          this.sound.playDiceTick(0);
+          ex.beatPhase = 'ATTACK_STRIKE';
+          ex.beatT = 0;
+          ex.hitTriggered = false;
+        }
+      } else if (ex.beatPhase === 'ATTACK_STRIKE') {
+        const DUR = 0.30;
+        if (!ex.hitTriggered && ex.beatT >= 0.07) {
+          ex.hitTriggered = true;
+          const isStag = beat.triggeredStagger || defender?.staggered;
+          this.sound.playHit(beat.dmgType || attacker.affinity, isStag);
+
+          const style = AFFINITY_STYLES[attacker.affinity] || AFFINITY_STYLES.slash;
+          attacker.effectBanner.visible = true;
+          attacker.effectBanner.text = beat.effectText || '命中';
+          attacker.effectBanner.color = isStag ? '#ffda5c' : style.bright;
+          attacker.effectBanner.isMajor = Boolean(isStag || beat.critical);
+          attacker.effectBanner.t = 0;
+
+          attacker.hitDamageIcon.visible = true;
+          attacker.hitDamageIcon.dmgType = beat.dmgType || 'slash';
+          attacker.hitDamageIcon.t = 0;
+
+          if (defender) {
+            defender.hitFlash = 1.0;
+            this._spawnHitVfx(this.agents.get(beat.attackerId), defender, beat, ex.strikeCounter++);
+          }
+        }
+        if (ex.beatT >= DUR) {
+          ex.beatPhase = 'ATTACK_CONSUME';
+          ex.beatT = 0;
+          attacker.ringState.consumeT = 0;
+        }
+      } else if (ex.beatPhase === 'ATTACK_CONSUME') {
+        const DUR = 0.18;
+        attacker.ringState.consumeT = Math.min(1, ex.beatT / DUR);
+        if (ex.beatT >= 0.12) {
+          attacker.effectBanner.visible = false;
+          attacker.hitDamageIcon.visible = false;
+        }
+        if (ex.beatT >= DUR) {
+          attacker.barDice.shift();
+          attacker.ringState.mode = 'empty';
+          attacker.ringState.dieRef = null;
+          attacker.ringState.showNumber = false;
+          attacker.ringState.consumeT = 0;
+          attacker.effectBanner.visible = false;
+          attacker.hitDamageIcon.visible = false;
+          if (attacker.barDice.length === 0) {
+            attacker.ringState.flowActive = false;
+          }
+          ex.activeBeat = null;
+          ex.beatPhase = 'IDLE';
+        }
+      }
+    }
+  }
+
+  _beginBeat(ex, beat) {
+    ex.activeBeat = beat;
+    ex.beatT = 0;
+    ex.hitTriggered = false;
+
+    if (beat.kind === 'clash') {
+      ex.beatPhase = 'CLASH_ROLL';
+      for (const [fid, locked, diceArr] of [
+        [beat.leftId, beat.leftLocked, beat.leftDice],
+        [beat.rightId, beat.rightLocked, beat.rightDice],
+      ]) {
+        const f = ex.fighters.get(fid);
+        if (!f) continue;
+        // Re-sync barDice length if skills modified dice count
+        if (Array.isArray(diceArr) && diceArr.length > 0 && f.barDice.length !== diceArr.length && !locked) {
+          f.barDice = diceArr.map((d, i) => normalizeDieSpec(d, i));
+          f.initialDiceCount = Math.max(f.initialDiceCount, f.barDice.length);
+        }
+        f.ringState.flowActive = true;
+        f.ringState.mode = 'empty';
+        f.ringState.dieRef = null;
+        f.ringState.showNumber = false;
+        f.effectBanner.visible = false;
+        f.hitDamageIcon.visible = false;
+
+        for (const d of f.barDice) {
+          d.inBar = true;
+          d.shattering = false;
+          d.shatterT = 0;
+          if (locked) {
+            d.locked = true;
+            d.showNumber = true;
+            d.rolling = false;
+            d.rollStarted = true;
+            d.rollSettled = true;
+          } else {
+            d.locked = false;
+            d.showNumber = false;
+            d.rolling = false;
+            d.rollStarted = false;
+            d.rollSettled = false;
+          }
+        }
+      }
+      return;
+    }
+
+    if (beat.kind === 'hit') {
+      const attacker = ex.fighters.get(beat.attackerId);
+      if (!attacker) return;
+      if (attacker.barDice.length === 0) {
+        attacker.barDice.push(normalizeDieSpec(beat.die, 0));
+      }
+      const die = attacker.barDice[0];
+      die.inBar = false;
+      die.locked = false;
+      die.shattering = false;
+      attacker.effectBanner.visible = false;
+      attacker.hitDamageIcon.visible = false;
+      attacker.ringState.flowActive = true;
+      attacker.ringState.mode = 'enter';
+      attacker.ringState.dieRef = die;
+      attacker.ringState.fromSlotIdx = die.homeSlotIdx;
+      attacker.ringState.sides = die.sides;
+      attacker.ringState.isOverflow = die.isOverflow;
+      attacker.ringState.progress = 0;
+      attacker.ringState.rolling = true;
+      attacker.ringState.showNumber = false;
+      attacker.ringState.consumeT = 0;
+      ex.beatPhase = 'ATTACK_ENTER';
+    }
+  }
+
+  _startClashProject(ex, beat) {
+    ex.beatPhase = 'CLASH_PROJECT';
+    ex.beatT = 0;
+    for (const [fid, score] of [
+      [beat.leftId, beat.leftScore],
+      [beat.rightId, beat.rightScore],
+    ]) {
+      const f = ex.fighters.get(fid);
+      if (!f || f.barDice.length === 0) continue;
+      let bestIdx = 0;
+      let bestVal = -Infinity;
+      for (let i = 0; i < f.barDice.length; i++) {
+        if (f.barDice[i].value > bestVal) {
+          bestVal = f.barDice[i].value;
+          bestIdx = i;
+        }
+      }
+      const maxDie = f.barDice[bestIdx];
+      maxDie.inBar = true;
+      maxDie.popT = 1.0;
+      f.ringState.mode = 'project';
+      f.ringState.dieRef = maxDie;
+      f.ringState.fromSlotIdx = maxDie.homeSlotIdx;
+      f.ringState.sides = maxDie.sides;
+      f.ringState.isOverflow = maxDie.isOverflow;
+      f.ringState.value = typeof score === 'number' ? Math.round(score) : maxDie.value;
+      f.ringState.progress = 0;
+      f.ringState.showNumber = false;
+      f.ringState.rolling = false;
+      f.ringState.rx = maxDie.rx;
+      f.ringState.ry = maxDie.ry;
+      f.ringState.rz = maxDie.rz;
+    }
+    this.sound.playProjectBeam();
+  }
+
+  _spawnHitVfx(attackerAgent, defenderAgent, beat, strikeIndex) {
+    const atkPos = attackerAgent?.pos || defenderAgent.pos;
+    const defPos = defenderAgent.pos;
+    const dx = defPos[0] - atkPos[0];
+    const dz = defPos[2] - atkPos[2];
+    const dist = Math.hypot(dx, dz);
+    const dirX = dist > 1e-3 ? dx / dist : 1;
+    const isRanged = attackerAgent?.archetypeId === 'sniper_owl' || attackerAgent?.archetypeId === 'carbine_raider';
+    const style = AFFINITY_STYLES[beat.dmgType] || AFFINITY_STYLES.slash;
+    const targetPos = [defPos[0], defPos[1] + 1.15, defPos[2]];
+
+    if (isRanged) {
+      this.slashes.push({
+        type: 'tracer',
+        fromPos: [atkPos[0] + dirX * 0.65, atkPos[1] + 1.08, atkPos[2]],
+        worldPos: targetPos,
+        life: 0,
+        maxLife: 0.22,
+        color: style.bright,
+      });
+    } else {
+      this.slashes.push({
+        type: 'slash_arc',
+        worldPos: targetPos,
+        dir: dirX >= 0 ? 1 : -1,
+        angle: -0.75 + (strikeIndex % 3) * 0.65,
+        life: 0,
+        maxLife: 0.28,
+        color: style.bright,
+        core: '#fff8e8',
+      });
+    }
+
+    for (let i = 0; i < 14; i++) {
+      const ang = (dirX >= 0 ? -0.9 : Math.PI - 0.9) + Math.random() * 1.8;
+      const spd = 85 + Math.random() * 190;
+      this.sparks.push({
+        worldPos: targetPos,
+        ox: 0,
+        oy: 0,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 30,
+        life: 0,
+        maxLife: 0.24 + Math.random() * 0.20,
+        color: i % 2 === 0 ? '#fff5d0' : style.bright,
+        size: 2.2 + Math.random() * 2.0,
+      });
+    }
+
+    if (beat.damage > 0) {
+      const dmgInt = Math.max(1, Math.round(beat.damage));
+      const subTag = beat.triggeredStagger
+        ? '失衡！'
+        : (defenderAgent.staggered ? '致命 2.0×' : (beat.totalMult >= 1.2 ? `${beat.totalMult.toFixed(1)}×` : ''));
+      this.popups.push({
+        worldPos: [defPos[0] - dirX * 0.12, defPos[1] + 1.55, defPos[2]],
+        text: `${dmgInt}`,
+        subTag,
+        color: beat.triggeredStagger || defenderAgent.staggered ? '#ffd95e' : '#fff2d6',
+        stroke: beat.triggeredStagger || defenderAgent.staggered ? '#8c1d18' : '#1c1215',
+        isMajor: Boolean(beat.triggeredStagger || defenderAgent.staggered),
+        life: 0,
+        maxLife: 0.72,
+        jitterX: (Math.random() - 0.5) * 16,
+      });
+    }
+  }
+
+  _stepVfxAndAgents(dt, projCtx) {
+    // Sync agent live interpolated world positions from WorldRenderer
+    for (const [id, st] of this.agents) {
+      if (projCtx && typeof projCtx.getAgentWorldPos === 'function') {
+        const wp = projCtx.getAgentWorldPos(id);
+        if (wp) {
+          st.pos = [wp[0], wp[1], wp[2]];
+        }
+      }
+      st.displayHp += (st.hp - st.displayHp) * Math.min(1, dt * 15);
+      st.displayBalance += (st.balance - st.displayBalance) * Math.min(1, dt * 15);
+      if (st.hpLagDelay > 0) {
+        st.hpLagDelay = Math.max(0, st.hpLagDelay - dt);
+      } else {
+        st.lagHp += (st.hp - st.lagHp) * Math.min(1, dt * 4.2);
+        if (st.lagHp < st.hp) st.lagHp = st.hp;
+      }
+      if (st.balLagDelay > 0) {
+        st.balLagDelay = Math.max(0, st.balLagDelay - dt);
+      } else {
+        st.lagBalance += (st.balance - st.lagBalance) * Math.min(1, dt * 4.5);
+        if (st.lagBalance < st.balance) st.lagBalance = st.balance;
+      }
+      st.hitFlash = Math.max(0, st.hitFlash - dt * 3.8);
+    }
+
+    for (const ex of this.exchanges.values()) {
+      this._stepExchangeChoreography(ex, dt);
+    }
+
+    for (let i = this.sparks.length - 1; i >= 0; i--) {
+      const s = this.sparks[i];
+      s.life += dt;
+      s.ox += s.vx * dt;
+      s.oy += s.vy * dt;
+      s.vy += 420 * dt;
+      if (s.life >= s.maxLife) this.sparks.splice(i, 1);
+    }
+
+    for (let i = this.slashes.length - 1; i >= 0; i--) {
+      const sl = this.slashes[i];
+      if (sl.type === 'clash_ring') {
+        stepClashVfx(sl, dt);
+      } else {
+        sl.life += dt;
+      }
+      if (sl.life >= sl.maxLife) this.slashes.splice(i, 1);
+    }
+
+    for (let i = this.popups.length - 1; i >= 0; i--) {
+      this.popups[i].life += dt;
+      if (this.popups[i].life >= this.popups[i].maxLife) this.popups.splice(i, 1);
+    }
+  }
+
+  _computeModuleLayout(fm, vp, viewMatrix, width, height, projCtx) {
+    const selfAgent = this.agents.get(fm.agentId);
+    if (!selfAgent || selfAgent.retreated) return null;
+
+    const selfFootPos = selfAgent.pos;
+    const headPos = projCtx?.getAgentHeadWorldPos?.(fm.agentId) || [selfFootPos[0], selfFootPos[1] + 1.88, selfFootPos[2]];
+    const projSelf = projectWorldPoint(selfFootPos, vp, viewMatrix, width, height);
+
+    let isLeftOnScreen = true;
+    if (fm.opponentId && this.agents.has(fm.opponentId)) {
+      const oppAgent = this.agents.get(fm.opponentId);
+      const projOpp = projectWorldPoint(oppAgent.pos, vp, viewMatrix, width, height);
+      isLeftOnScreen = projSelf.sx <= projOpp.sx;
+    } else {
+      isLeftOnScreen = resolveAgentSideIsAlly(selfAgent);
+    }
+
+    // Left baseline: dir = +1 (ring on right/inner side, bar extends left)
+    // Right mirrored: dir = -1 (ring on left/inner side, bar extends right)
+    const dir = isLeftOnScreen ? 1 : -1;
+    const basis = computeGroundBasis(viewMatrix);
+    const hudAnchorX = 0.44;
+    const hudOffsetXZ = isLeftOnScreen ? -hudAnchorX : hudAnchorX;
+    const anchorWorld = [
+      selfFootPos[0] + basis.rightXZ[0] * hudOffsetXZ,
+      headPos[1] + 0.45,
+      selfFootPos[2] + basis.rightXZ[2] * hudOffsetXZ,
+    ];
+
+    const proj = projectWorldPoint(anchorWorld, vp, viewMatrix, width, height);
+    if (!proj.visible) return null;
+
+    const charCenterWorld = [selfFootPos[0], selfFootPos[1] + 0.85, selfFootPos[2]];
+    const charCenterProj = projectWorldPoint(charCenterWorld, vp, viewMatrix, width, height);
+
+    // 1:1 aspect-independent world-projected scale lock via computeWorldPixelsPerMeter
+    const ppm = computeWorldPixelsPerMeter(charCenterWorld, vp, viewMatrix, width, height);
+    const scale = Math.max(0.62, Math.min(1.45, (ppm / REF_PPM) * 1.45));
+
+    const barW = HUD_BASE.barW * scale;
+    const barH = HUD_BASE.barH * scale;
+    const ringR = HUD_BASE.ringR * scale;
+    const ringOverlap = HUD_BASE.ringOverlap * scale;
+    const diceSize = HUD_BASE.diceSize * scale;
+    const diceGap = HUD_BASE.diceGap * scale;
+
+    const ringX = proj.sx;
+    const ringY = proj.sy;
+
+    const barInnerX = ringX - dir * (ringR - ringOverlap);
+    const barOuterX = barInnerX - dir * barW;
+    const barLeft = Math.min(barInnerX, barOuterX);
+    const barRight = Math.max(barInnerX, barOuterX);
+    const barCenterX = (barLeft + barRight) * 0.5;
+    const barCenterY = ringY;
+
+    const slotCount = Math.max(fm.initialDiceCount || 1, fm.barDice.length);
+    const slots = [];
+    const diceRowY = barCenterY + HUD_BASE.diceYOffset * scale;
+    const firstSlotOffset = ringR + diceSize * 0.52;
+    for (let i = 0; i < slotCount; i++) {
+      const sx = ringX - dir * (firstSlotOffset + i * (diceSize + diceGap));
+      slots.push({ x: sx, y: diceRowY, size: diceSize });
+    }
+
+    return {
+      isLeft: isLeftOnScreen,
+      dir,
+      scale,
+      viewDepth: charCenterProj.viewDepth,
+      visible: proj.visible,
+      ringX,
+      ringY,
+      ringR,
+      barLeft,
+      barRight,
+      barInnerX,
+      barOuterX,
+      barCenterX,
+      barCenterY,
+      barW,
+      barH,
+      diceSize,
+      diceRowY,
+      slots,
+      nameX: barCenterX,
+      nameY: barCenterY + HUD_BASE.nameYOffset * scale,
+      effectX: barCenterX,
+      effectY: barCenterY + HUD_BASE.effectYOffset * scale,
+      dmgIconX: ringX,
+      dmgIconY: ringY + ringR + 18 * scale,
+      dmgIconR: 15.5 * scale,
+    };
+  }
+
+  render(dt = 0.016, projCtx = null) {
+    const safeDt = Math.min(0.1, Math.max(0.0001, Number(dt) || 0.016));
+    this._elapsed += safeDt;
+
+    this._stepVfxAndAgents(safeDt, projCtx);
+
+    const ctx = this.ctx;
+    const width = projCtx?.width || this.width;
+    const height = projCtx?.height || this.height;
+    const scaleX = this.canvas.width / Math.max(1, width);
+    const scaleY = this.canvas.height / Math.max(1, height);
+
+    ctx.save();
+    ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    if (!projCtx || !projCtx.viewProjMatrix || !projCtx.viewMatrix) {
+      ctx.restore();
+      return;
+    }
+
+    const vp = projCtx.viewProjMatrix;
+    const view = projCtx.viewMatrix;
+
+    // 1. Draw True 3D Ground Foot Rings for ALL active on-field agents (depth sorted back-to-front)
+    const footEntries = [];
+    for (const agent of this.agents.values()) {
+      if (agent.retreated) continue;
+      const centerProj = projectWorldPoint([agent.pos[0], agent.pos[1] + 0.5, agent.pos[2]], vp, view, width, height);
+      if (!centerProj.visible) continue;
+      footEntries.push({ agent, viewDepth: centerProj.viewDepth });
+    }
+    footEntries.sort((a, b) => b.viewDepth - a.viewDepth);
+    for (const fe of footEntries) {
+      this._drawFootRing(ctx, fe.agent, vp, view, width, height, this._elapsed);
+    }
+
+    // 2. Collect all active Clash/Strike Floating Modules (100% parity — never dim or hide!)
+    const moduleEntries = [];
+    const diceRequests = [];
+
+    for (const ex of this.exchanges.values()) {
+      for (const fm of ex.fighters.values()) {
+        const layout = this._computeModuleLayout(fm, vp, view, width, height, projCtx);
+        if (!layout) continue;
+        const agent = this.agents.get(fm.agentId);
+        const style = AFFINITY_STYLES[fm.affinity] || AFFINITY_STYLES.slash;
+        const isAllySide = agent ? resolveAgentSideIsAlly(agent) : layout.isLeft;
+        const baseCol = isAllySide ? [0.16, 0.22, 0.34] : [0.28, 0.14, 0.18];
+        const edgeCol = hexToRgb01(style.bright);
+        const overflowBase = [0.42, 0.30, 0.10];
+        const overflowEdge = [1.0, 0.88, 0.42];
+
+        const barReqs = [];
+        for (let di = 0; di < fm.barDice.length; di++) {
+          const d = fm.barDice[di];
+          if (!d.inBar) {
+            barReqs.push(null);
+            continue;
+          }
+          const isProjectedSource = fm.ringState.mode === 'project' && fm.ringState.dieRef === d;
+          const req = {
+            sides: d.sides,
+            rx: d.rx,
+            ry: d.ry,
+            rz: d.rz,
+            explode: d.shattering ? d.shatterT : 0,
+            hologram: false,
+            highlight: (isProjectedSource || d.locked) ? 0.9 : (d.popT * 0.7),
+            scaleMul: 1.0 + d.popT * 0.14,
+            baseColor: d.isOverflow ? overflowBase : baseCol,
+            edgeColor: d.isOverflow ? overflowEdge : (isProjectedSource ? [1.0, 0.88, 0.48] : edgeCol),
+          };
+          diceRequests.push(req);
+          barReqs.push(req);
+        }
+
+        let ringReq = null;
+        if (fm.ringState.mode !== 'empty') {
+          const rs = fm.ringState;
+          const isProj = rs.mode === 'project';
+          ringReq = {
+            sides: rs.sides,
+            rx: rs.rx,
+            ry: rs.ry,
+            rz: rs.rz,
+            explode: rs.consumeT > 0 ? rs.consumeT * 0.85 : 0,
+            hologram: isProj,
+            highlight: 1.0,
+            scaleMul: 1.06 * (1.0 - rs.consumeT * 0.35),
+            baseColor: rs.isOverflow ? overflowBase : baseCol,
+            edgeColor: rs.isOverflow ? overflowEdge : (isProj ? [1.0, 0.90, 0.50] : edgeCol),
+          };
+          diceRequests.push(ringReq);
+        }
+
+        moduleEntries.push({ fm, agent, layout, style, barReqs, ringReq });
+      }
+    }
+
+    // Render all 3D polyhedral dice into offscreen WebGL1 atlas in one batch
+    this.diceRenderer.renderRequests(diceRequests);
+
+    // 3. Draw Combat VFX (Clash Counter Numerals + Sparks + Slash Arcs)
+    this._drawVfx(ctx, vp, view, width, height);
+
+    // 4. Draw all Floating Limbus Modules sorted back-to-front with 100% parity
+    moduleEntries.sort((a, b) => b.layout.viewDepth - a.layout.viewDepth);
+    for (const e of moduleEntries) {
+      this._drawLimbusModule(ctx, e);
+    }
+
+    // 5. Draw Damage Popups
+    this._drawPopups(ctx, vp, view, width, height);
+
+    ctx.restore();
+  }
+
+  _traceGroundPoly(ctx, pts, close) {
+    if (!pts || pts.length < 2) return;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].sx, pts[0].sy);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].sx, pts[i].sy);
+    if (close) ctx.closePath();
+  }
+
+  _traceGroundRibbon(ctx, centerPos, basis, rIn, rOut, startTh, endTh, segs, chamferRad, vp, view, width, height) {
+    const ch = chamferRad || 0;
+    const outerPts = projectGroundArcPoints(centerPos, basis, rOut, startTh - ch, endTh + ch, segs, vp, view, width, height);
+    const innerPts = projectGroundArcPoints(centerPos, basis, rIn, endTh, startTh, segs, vp, view, width, height);
+    ctx.beginPath();
+    ctx.moveTo(outerPts[0].sx, outerPts[0].sy);
+    for (let i = 1; i < outerPts.length; i++) ctx.lineTo(outerPts[i].sx, outerPts[i].sy);
+    for (let i = 0; i < innerPts.length; i++) ctx.lineTo(innerPts[i].sx, innerPts[i].sy);
+    ctx.closePath();
+    return { outerPts, innerPts };
+  }
+
+  _drawFootRing(ctx, f, vp, view, width, height, time) {
+    const footCenter = projectWorldPoint([f.pos[0], f.pos[1] + FOOT_WORLD_RADII.floorY, f.pos[2]], vp, view, width, height);
+    if (!footCenter.visible) return;
+
+    const rawScale = computeCharacterBoundScale([f.pos[0], f.pos[1] + 0.85, f.pos[2]], vp, view, width, height);
+    const s = Math.max(0.45, rawScale);
+    const fm = computeProjectedFootMetrics(f.pos, vp, view, width, height);
+    const basis = fm.basis;
+    const R = FOOT_WORLD_RADII;
+    const pal = f.palette || getAgentFactionPalette(f);
+    const isAlly = pal.isAlly;
+
+    ctx.save();
+
+    // LAYER 1 (INNERMOST): TRUE 3D GROUND-PROJECTED 360° FACTION TACTICAL HALO
+    const glowPts = projectGroundArcPoints(f.pos, basis, R.faction, 0, Math.PI * 2, 36, vp, view, width, height);
+    this._traceGroundPoly(ctx, glowPts, true);
+    const auraGrad = ctx.createRadialGradient(
+      footCenter.sx, footCenter.sy, Math.max(1, fm.conePxRx * 0.55),
+      footCenter.sx, footCenter.sy, Math.max(2, fm.factionPxRx * 1.08),
+    );
+    if (isAlly) {
+      auraGrad.addColorStop(0.0, 'rgba(28, 128, 255, 0.04)');
+      auraGrad.addColorStop(0.68, 'rgba(42, 168, 255, 0.18)');
+      auraGrad.addColorStop(1.0, 'rgba(92, 212, 255, 0.34)');
+    } else {
+      auraGrad.addColorStop(0.0, 'rgba(220, 28, 38, 0.05)');
+      auraGrad.addColorStop(0.68, 'rgba(232, 36, 48, 0.20)');
+      auraGrad.addColorStop(1.0, 'rgba(255, 72, 76, 0.36)');
+    }
+    ctx.fillStyle = auraGrad;
+    ctx.fill();
+
+    this._traceGroundRibbon(ctx, f.pos, basis, R.faction - 0.032, R.faction + 0.022, 0, Math.PI * 2, 40, 0, vp, view, width, height);
+    ctx.fillStyle = 'rgba(8, 9, 14, 0.72)';
+    ctx.fill();
+
+    this._traceGroundPoly(ctx, glowPts, true);
+    ctx.strokeStyle = pal.main;
+    ctx.lineWidth = Math.max(1.4, 2.5 * rawScale);
+    ctx.stroke();
+
+    const innerFacPts = projectGroundArcPoints(f.pos, basis, R.factionInner, 0, Math.PI * 2, 36, vp, view, width, height);
+    this._traceGroundPoly(ctx, innerFacPts, true);
+    ctx.strokeStyle = pal.inner;
+    ctx.lineWidth = Math.max(0.8, 1.1 * rawScale);
+    ctx.stroke();
+
+    const orbitPhase = time * (isAlly ? 0.38 : -0.38);
+    ctx.strokeStyle = pal.ticks;
+    ctx.lineWidth = Math.max(1.0, 1.8 * rawScale);
+    for (let seg = 0; seg < 4; seg++) {
+      const a0 = orbitPhase + seg * (Math.PI * 0.5) + 0.14;
+      const a1 = a0 + 0.58;
+      const arcPts = projectGroundArcPoints(f.pos, basis, R.factionTicks, a0, a1, 8, vp, view, width, height);
+      this._traceGroundPoly(ctx, arcPts, false);
+      ctx.stroke();
+
+      const tickA = orbitPhase + seg * (Math.PI * 0.5);
+      const pIn = projectWorldPoint(sampleGroundPoint3D(f.pos, basis, R.faction - 0.025, tickA), vp, view, width, height);
+      const pOut = projectWorldPoint(sampleGroundPoint3D(f.pos, basis, R.faction + 0.048, tickA), vp, view, width, height);
+      ctx.beginPath();
+      ctx.moveTo(pIn.sx, pIn.sy);
+      ctx.lineTo(pOut.sx, pOut.sy);
+      ctx.stroke();
+    }
+
+    // LAYER 2 (MIDDLE): TRUE 3D GROUND-PROJECTED 180° BALANCE ARC (Left 0% -> Right 100%)
+    const balRatio = f.staggered ? 0 : Math.max(0, Math.min(1, f.displayBalance / Math.max(1, f.maxBalance)));
+    const lagBalRatio = f.staggered
+      ? Math.max(0, Math.min(1, f.lagBalance / Math.max(1, f.maxBalance)))
+      : Math.max(balRatio, Math.min(1, f.lagBalance / Math.max(1, f.maxBalance)));
+    const chamferBal = 0.042;
+
+    if (f.staggered) {
+      // 6 cold-gray jagged shattered arc shards (zero "失衡 2.0×" text)
+      const shardCount = 6;
+      const crackGap = 0.068;
+      const segSpan = (Math.PI - crackGap * (shardCount - 1)) / shardCount;
+      for (let si = 0; si < shardCount; si++) {
+        const sStart = Math.PI - si * (segSpan + crackGap);
+        const sEnd = sStart - segSpan;
+        const dr = (si % 2 === 0 ? 0.012 : -0.014) + ((si === 2 || si === 3) ? 0.010 : 0);
+        const rInS = R.balInner + dr;
+        const rOutS = R.balOuter + dr;
+        const outerPts = projectGroundArcPoints(f.pos, basis, rOutS, sStart, sEnd, 6, vp, view, width, height);
+        const innerPts = projectGroundArcPoints(f.pos, basis, rInS, sEnd, sStart, 6, vp, view, width, height);
+
+        const midR = (rInS + rOutS) * 0.5;
+        const jagRight = projectWorldPoint(sampleGroundPoint3D(f.pos, basis, midR, sEnd - 0.022), vp, view, width, height);
+        const jagLeft = projectWorldPoint(sampleGroundPoint3D(f.pos, basis, midR, sStart + 0.022), vp, view, width, height);
+
+        ctx.beginPath();
+        ctx.moveTo(outerPts[0].sx, outerPts[0].sy);
+        for (let k = 1; k < outerPts.length; k++) ctx.lineTo(outerPts[k].sx, outerPts[k].sy);
+        if (si < shardCount - 1) ctx.lineTo(jagRight.sx, jagRight.sy);
+        for (let k = 0; k < innerPts.length; k++) ctx.lineTo(innerPts[k].sx, innerPts[k].sy);
+        if (si > 0) ctx.lineTo(jagLeft.sx, jagLeft.sy);
+        ctx.closePath();
+
+        const shGrad = ctx.createLinearGradient(outerPts[0].sx, outerPts[0].sy, innerPts[0].sx, innerPts[0].sy);
+        shGrad.addColorStop(0.0, '#767a84');
+        shGrad.addColorStop(0.55, '#4c5059');
+        shGrad.addColorStop(1.0, '#2f3239');
+        ctx.fillStyle = shGrad;
+        ctx.fill();
+
+        ctx.strokeStyle = 'rgba(10, 11, 15, 0.94)';
+        ctx.lineWidth = Math.max(1.0, 1.5 * rawScale);
+        ctx.stroke();
+
+        this._traceGroundPoly(ctx, outerPts, false);
+        ctx.strokeStyle = 'rgba(202, 206, 216, 0.45)';
+        ctx.lineWidth = Math.max(0.7, 1.0 * rawScale);
+        ctx.stroke();
+
+        if (si < shardCount - 1) {
+          const gapTh = sEnd - crackGap * 0.5;
+          const chipR = (si % 2 === 0) ? (R.balOuter + 0.024) : (R.balInner - 0.018);
+          const c0 = projectWorldPoint(sampleGroundPoint3D(f.pos, basis, chipR, gapTh), vp, view, width, height);
+          const c1 = projectWorldPoint(sampleGroundPoint3D(f.pos, basis, chipR + 0.022, gapTh + 0.026), vp, view, width, height);
+          const c2 = projectWorldPoint(sampleGroundPoint3D(f.pos, basis, chipR - 0.014, gapTh - 0.024), vp, view, width, height);
+          ctx.beginPath();
+          ctx.moveTo(c0.sx, c0.sy);
+          ctx.lineTo(c1.sx, c1.sy);
+          ctx.lineTo(c2.sx, c2.sy);
+          ctx.closePath();
+          ctx.fillStyle = '#5c606a';
+          ctx.fill();
+        }
+      }
+    } else {
+      this._traceGroundRibbon(ctx, f.pos, basis, R.balInner, R.balOuter, Math.PI, 0, 28, chamferBal, vp, view, width, height);
+      ctx.fillStyle = 'rgba(10, 10, 16, 0.86)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 224, 152, 0.34)';
+      ctx.lineWidth = Math.max(0.9, 1.25 * rawScale);
+      ctx.stroke();
+
+      if (lagBalRatio - balRatio > 0.008) {
+        const lagStart = Math.PI * (1 - balRatio);
+        const lagEnd = Math.PI * (1 - lagBalRatio);
+        this._traceGroundRibbon(ctx, f.pos, basis, R.balInner + 0.008, R.balOuter - 0.008, lagStart, lagEnd, 14, 0, vp, view, width, height);
+        ctx.fillStyle = 'rgba(255, 242, 198, 0.86)';
+        ctx.fill();
+      }
+
+      if (balRatio > 0.004) {
+        const balEnd = Math.PI * (1 - balRatio);
+        const balSegs = Math.max(6, Math.round(26 * balRatio));
+        const bRibbon = this._traceGroundRibbon(
+          ctx, f.pos, basis, R.balInner + 0.008, R.balOuter - 0.008, Math.PI, balEnd,
+          balSegs, balRatio > 0.96 ? chamferBal * 0.7 : 0, vp, view, width, height,
+        );
+        const pLeftB = bRibbon.outerPts[0];
+        const pRightB = bRibbon.outerPts[bRibbon.outerPts.length - 1];
+        const bGrad = ctx.createLinearGradient(pLeftB.sx, pLeftB.sy, pRightB.sx, pRightB.sy);
+        bGrad.addColorStop(0.0, '#b86b12');
+        bGrad.addColorStop(0.58, '#f0b22c');
+        bGrad.addColorStop(0.92, '#ffe066');
+        bGrad.addColorStop(1.0, '#fff6c4');
+        ctx.fillStyle = bGrad;
+        ctx.fill();
+
+        this._traceGroundPoly(ctx, bRibbon.outerPts, false);
+        ctx.strokeStyle = 'rgba(255, 248, 210, 0.72)';
+        ctx.lineWidth = Math.max(0.8, 1.15 * rawScale);
+        ctx.stroke();
+
+        const leadIn = projectWorldPoint(sampleGroundPoint3D(f.pos, basis, R.balInner + 0.005, balEnd), vp, view, width, height);
+        const leadOut = projectWorldPoint(sampleGroundPoint3D(f.pos, basis, R.balOuter - 0.005, balEnd), vp, view, width, height);
+        ctx.beginPath();
+        ctx.moveTo(leadIn.sx, leadIn.sy);
+        ctx.lineTo(leadOut.sx, leadOut.sy);
+        ctx.strokeStyle = '#fff9dc';
+        ctx.lineWidth = Math.max(1.3, 2.2 * rawScale);
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = 'rgba(10, 10, 16, 0.65)';
+      ctx.lineWidth = Math.max(0.8, 1.2 * rawScale);
+      for (const frac of [0.25, 0.5, 0.75]) {
+        const th = Math.PI * (1 - frac);
+        const tIn = projectWorldPoint(sampleGroundPoint3D(f.pos, basis, R.balInner + 0.004, th), vp, view, width, height);
+        const tOut = projectWorldPoint(sampleGroundPoint3D(f.pos, basis, R.balOuter - 0.004, th), vp, view, width, height);
+        ctx.beginPath();
+        ctx.moveTo(tIn.sx, tIn.sy);
+        ctx.lineTo(tOut.sx, tOut.sy);
+        ctx.stroke();
+      }
+    }
+
+    // LAYER 3 (OUTERMOST): TRUE 3D GROUND-PROJECTED 180° HP ARC (Left 0% -> Right 100%)
+    const hpRatio = Math.max(0, Math.min(1, f.displayHp / Math.max(1, f.maxHp)));
+    const lagHpRatio = Math.max(hpRatio, Math.min(1, f.lagHp / Math.max(1, f.maxHp)));
+    const chamferHp = 0.048;
+
+    this._traceGroundRibbon(ctx, f.pos, basis, R.hpInner, R.hpOuter, Math.PI, 0, 32, chamferHp, vp, view, width, height);
+    ctx.fillStyle = 'rgba(7, 8, 12, 0.90)';
+    ctx.fill();
+    ctx.strokeStyle = isAlly ? 'rgba(154, 245, 218, 0.34)' : 'rgba(255, 168, 168, 0.34)';
+    ctx.lineWidth = Math.max(1.0, 1.45 * rawScale);
+    ctx.stroke();
+
+    if (lagHpRatio - hpRatio > 0.006) {
+      const lagStart = Math.PI * (1 - hpRatio);
+      const lagEnd = Math.PI * (1 - lagHpRatio);
+      this._traceGroundRibbon(ctx, f.pos, basis, R.hpInner + 0.010, R.hpOuter - 0.010, lagStart, lagEnd, 14, 0, vp, view, width, height);
+      ctx.fillStyle = 'rgba(255, 236, 214, 0.90)';
+      ctx.fill();
+    }
+
+    if (hpRatio > 0.004) {
+      const hpEnd = Math.PI * (1 - hpRatio);
+      const hpSegs = Math.max(6, Math.round(30 * hpRatio));
+      const hRibbon = this._traceGroundRibbon(
+        ctx, f.pos, basis, R.hpInner + 0.010, R.hpOuter - 0.010, Math.PI, hpEnd,
+        hpSegs, hpRatio > 0.96 ? chamferHp * 0.72 : 0, vp, view, width, height,
+      );
+      const pLeftH = hRibbon.outerPts[0];
+      const pRightH = hRibbon.outerPts[hRibbon.outerPts.length - 1];
+      const hGrad = ctx.createLinearGradient(pLeftH.sx, pLeftH.sy, pRightH.sx, pRightH.sy);
+      if (f.hitFlash > 0.35) {
+        hGrad.addColorStop(0.0, '#ffdad6');
+        hGrad.addColorStop(1.0, '#ffffff');
+      } else {
+        hGrad.addColorStop(0.0, pal.hpA);
+        hGrad.addColorStop(0.55, pal.hpB);
+        hGrad.addColorStop(0.92, pal.hpC);
+        hGrad.addColorStop(1.0, '#ffffff');
+      }
+      ctx.fillStyle = hGrad;
+      ctx.fill();
+
+      this._traceGroundPoly(ctx, hRibbon.outerPts, false);
+      ctx.strokeStyle = isAlly ? 'rgba(216, 255, 240, 0.72)' : 'rgba(255, 212, 206, 0.72)';
+      ctx.lineWidth = Math.max(0.85, 1.2 * rawScale);
+      ctx.stroke();
+
+      const leadIn = projectWorldPoint(sampleGroundPoint3D(f.pos, basis, R.hpInner + 0.008, hpEnd), vp, view, width, height);
+      const leadOut = projectWorldPoint(sampleGroundPoint3D(f.pos, basis, R.hpOuter - 0.008, hpEnd), vp, view, width, height);
+      ctx.beginPath();
+      ctx.moveTo(leadIn.sx, leadIn.sy);
+      ctx.lineTo(leadOut.sx, leadOut.sy);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(1.4, 2.3 * rawScale);
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = 'rgba(8, 8, 13, 0.62)';
+    ctx.lineWidth = Math.max(0.8, 1.3 * rawScale);
+    for (const frac of [0.25, 0.5, 0.75]) {
+      const th = Math.PI * (1 - frac);
+      const tIn = projectWorldPoint(sampleGroundPoint3D(f.pos, basis, R.hpInner + 0.006, th), vp, view, width, height);
+      const tOut = projectWorldPoint(sampleGroundPoint3D(f.pos, basis, R.hpOuter - 0.006, th), vp, view, width, height);
+      ctx.beginPath();
+      ctx.moveTo(tIn.sx, tIn.sy);
+      ctx.lineTo(tOut.sx, tOut.sy);
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = 'rgba(238, 224, 198, 0.78)';
+    ctx.lineWidth = Math.max(1.1, 1.8 * rawScale);
+    for (const endTh of [Math.PI, 0]) {
+      const cIn = projectWorldPoint(sampleGroundPoint3D(f.pos, basis, R.balInner - 0.015, endTh), vp, view, width, height);
+      const cOut = projectWorldPoint(sampleGroundPoint3D(f.pos, basis, R.hpOuter + 0.025, endTh), vp, view, width, height);
+      ctx.beginPath();
+      ctx.moveTo(cIn.sx, cIn.sy);
+      ctx.lineTo(cOut.sx, cOut.sy);
+      ctx.stroke();
+    }
+
+    // LAYER 4: TANGENT ARC-CONTINUATION READOUTS (Strictly INSIDE R_hpOuter)
+    const fontPx = Math.max(8, Math.round(11.8 * s));
+    ctx.font = `800 ${fontPx}px "Consolas", "Segoe UI", ui-monospace, monospace`;
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = Math.max(2.0, 3.4 * s);
+    ctx.strokeStyle = 'rgba(6, 7, 11, 0.96)';
+
+    ctx.textAlign = 'left';
+    const hpTxt = `${Math.ceil(f.displayHp)}`;
+    ctx.strokeText(hpTxt, fm.leftLbl.sx, fm.leftLbl.sy);
+    ctx.fillStyle = pal.hpText;
+    ctx.fillText(hpTxt, fm.leftLbl.sx, fm.leftLbl.sy);
+
+    ctx.textAlign = 'right';
+    const balTxt = `${Math.ceil(f.displayBalance)}`;
+    ctx.strokeText(balTxt, fm.rightLbl.sx, fm.rightLbl.sy);
+    ctx.fillStyle = f.staggered ? '#9ca0ac' : '#ffe488';
+    ctx.fillText(balTxt, fm.rightLbl.sx, fm.rightLbl.sy);
+
+    // LAYER 5: UNIFIED 8 STATUS EFFECT ICONS + INTEGER STACKS (All statuses equal!)
+    const activeStatuses = getActiveStatuses(f);
+    if (activeStatuses.length > 0) {
+      const sIcon = Math.max(0.58, rawScale);
+      const iconR = 6.8 * sIcon;
+      const itemStep = 27.5 * sIcon;
+      const startX = fm.statusAnchor.sx - ((activeStatuses.length - 1) * itemStep) * 0.5 - 2.0 * sIcon;
+      const rowY = fm.statusAnchor.sy + 9.5 * sIcon;
+      for (let si = 0; si < activeStatuses.length; si++) {
+        const st = activeStatuses[si];
+        this._drawStatusEffectBadge(ctx, startX + si * itemStep, rowY, iconR, st.id, st.count, sIcon);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  _drawStatusEffectBadge(ctx, cx, cy, r, statusId, count, s) {
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 1.12, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(8, 9, 14, 0.88)';
+    ctx.fill();
+
+    if (statusId === 'burn') {
+      ctx.strokeStyle = '#ff7838';
+      ctx.lineWidth = Math.max(0.9, 1.2 * s);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.82);
+      ctx.bezierCurveTo(r * 0.52, -r * 0.25, r * 0.62, r * 0.35, 0, r * 0.72);
+      ctx.bezierCurveTo(-r * 0.62, r * 0.35, -r * 0.52, -r * 0.25, 0, -r * 0.82);
+      ctx.closePath();
+      ctx.fillStyle = '#ff5e24';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.22);
+      ctx.quadraticCurveTo(r * 0.26, r * 0.18, 0, r * 0.55);
+      ctx.quadraticCurveTo(-r * 0.26, r * 0.18, 0, -r * 0.22);
+      ctx.fillStyle = '#ffe074';
+      ctx.fill();
+    } else if (statusId === 'bleed') {
+      ctx.strokeStyle = '#f23846';
+      ctx.lineWidth = Math.max(0.9, 1.2 * s);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.78);
+      ctx.bezierCurveTo(r * 0.56, r * 0.05, r * 0.52, r * 0.68, 0, r * 0.72);
+      ctx.bezierCurveTo(-r * 0.52, r * 0.68, -r * 0.56, r * 0.05, 0, -r * 0.78);
+      ctx.closePath();
+      ctx.fillStyle = '#dc1f2e';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(-r * 0.16, r * 0.20, r * 0.16, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffaba8';
+      ctx.fill();
+    } else if (statusId === 'wound') {
+      ctx.strokeStyle = '#3ae4b0';
+      ctx.lineWidth = Math.max(0.9, 1.2 * s);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(r * 0.56, -r * 0.64);
+      ctx.lineTo(r * 0.08, -r * 0.04);
+      ctx.lineTo(r * 0.36, r * 0.02);
+      ctx.lineTo(-r * 0.56, r * 0.68);
+      ctx.lineTo(-r * 0.08, r * 0.06);
+      ctx.lineTo(-r * 0.36, -r * 0.02);
+      ctx.closePath();
+      ctx.fillStyle = '#32dca6';
+      ctx.fill();
+    } else if (statusId === 'tremor') {
+      ctx.strokeStyle = '#f6be3c';
+      ctx.lineWidth = Math.max(0.9, 1.2 * s);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.60);
+      ctx.lineTo(r * 0.60, 0);
+      ctx.lineTo(0, r * 0.60);
+      ctx.lineTo(-r * 0.60, 0);
+      ctx.closePath();
+      ctx.fillStyle = '#f4b62e';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.78, -r * 0.25); ctx.lineTo(-r * 0.78, r * 0.25);
+      ctx.moveTo(r * 0.78, -r * 0.25); ctx.lineTo(r * 0.78, r * 0.25);
+      ctx.strokeStyle = '#fff2a8';
+      ctx.lineWidth = Math.max(0.9, 1.2 * s);
+      ctx.stroke();
+    } else if (statusId === 'poise') {
+      ctx.strokeStyle = '#62ccff';
+      ctx.lineWidth = Math.max(0.9, 1.2 * s);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.44, 0, Math.PI * 2);
+      ctx.strokeStyle = '#8ce0ff';
+      ctx.lineWidth = Math.max(1.0, 1.3 * s);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.76); ctx.lineTo(0, r * 0.76);
+      ctx.moveTo(-r * 0.76, 0); ctx.lineTo(r * 0.76, 0);
+      ctx.strokeStyle = '#e4f8ff';
+      ctx.lineWidth = Math.max(0.8, 1.1 * s);
+      ctx.stroke();
+    } else if (statusId === 'charge') {
+      ctx.strokeStyle = '#a87aff';
+      ctx.lineWidth = Math.max(0.9, 1.2 * s);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(r * 0.22, -r * 0.74);
+      ctx.lineTo(-r * 0.42, r * 0.06);
+      ctx.lineTo(r * 0.04, r * 0.06);
+      ctx.lineTo(-r * 0.24, r * 0.74);
+      ctx.lineTo(r * 0.44, -r * 0.08);
+      ctx.lineTo(-r * 0.02, -r * 0.08);
+      ctx.closePath();
+      ctx.fillStyle = '#c098ff';
+      ctx.fill();
+    } else if (statusId === 'hope') {
+      ctx.strokeStyle = '#ffe27a';
+      ctx.lineWidth = Math.max(0.9, 1.2 * s);
+      ctx.stroke();
+      ctx.beginPath();
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2 - Math.PI * 0.5;
+        const rad = k % 2 === 0 ? r * 0.78 : r * 0.26;
+        if (k === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+        else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+      }
+      ctx.closePath();
+      ctx.fillStyle = '#fff1a8';
+      ctx.fill();
+    } else {
+      // despair
+      ctx.strokeStyle = '#d4588a';
+      ctx.lineWidth = Math.max(0.9, 1.2 * s);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.56, 0.4, Math.PI * 1.75);
+      ctx.strokeStyle = '#e878a4';
+      ctx.lineWidth = Math.max(1.4, 2.0 * s);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.45, -r * 0.45);
+      ctx.lineTo(r * 0.45, r * 0.45);
+      ctx.strokeStyle = '#ffc2dc';
+      ctx.lineWidth = Math.max(0.9, 1.2 * s);
+      ctx.stroke();
+    }
+
+    const numFont = Math.max(8, Math.round(9.8 * s));
+    ctx.font = `900 ${numFont}px "Consolas", "Segoe UI", sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const txt = `${count}`;
+    ctx.lineWidth = Math.max(2.0, 2.8 * s);
+    ctx.strokeStyle = 'rgba(6, 7, 11, 0.98)';
+    ctx.strokeText(txt, r * 0.62, r * 0.52);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(txt, r * 0.62, r * 0.52);
+
+    ctx.restore();
+  }
+
+  _drawLimbusModule(ctx, entry) {
+    const { fm: f, agent, layout: L, style, barReqs, ringReq } = entry;
+    const s = L.scale;
+    const dir = L.dir;
+
+    ctx.save();
+    ctx.globalAlpha = 1.0;
+
+    // A. MIDDLE SKEWED METALLIC BAR (PURE SKILL NAME ONLY)
+    const skew = 11 * s;
+    const hHalf = L.barH * 0.5;
+    const innerX = L.barInnerX;
+    const outerX = L.barOuterX;
+
+    ctx.save();
+    ctx.beginPath();
+    if (L.isLeft) {
+      ctx.moveTo(outerX + skew, L.barCenterY - hHalf);
+      ctx.lineTo(innerX, L.barCenterY - hHalf);
+      ctx.lineTo(innerX, L.barCenterY + hHalf);
+      ctx.lineTo(outerX, L.barCenterY + hHalf);
+    } else {
+      ctx.moveTo(innerX, L.barCenterY - hHalf);
+      ctx.lineTo(outerX - skew, L.barCenterY - hHalf);
+      ctx.lineTo(outerX, L.barCenterY + hHalf);
+      ctx.lineTo(innerX, L.barCenterY + hHalf);
+    }
+    ctx.closePath();
+
+    const barGrad = ctx.createLinearGradient(outerX, L.barCenterY, innerX, L.barCenterY);
+    barGrad.addColorStop(0.0, style.primary);
+    barGrad.addColorStop(0.24, style.dark);
+    barGrad.addColorStop(0.84, 'rgba(14, 13, 19, 0.94)');
+    barGrad.addColorStop(1.0, style.primary);
+    ctx.fillStyle = barGrad;
+    ctx.fill();
+
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.fillRect(L.barLeft, L.barCenterY - hHalf, L.barW, hHalf * 0.65);
+    ctx.fillStyle = style.bright;
+    ctx.fillRect(L.isLeft ? outerX + skew * 0.55 : outerX - skew * 0.55 - 4 * s, L.barCenterY - hHalf, 4 * s, L.barH);
+    ctx.restore();
+
+    ctx.strokeStyle = style.bright;
+    ctx.lineWidth = Math.max(1.1, 1.6 * s);
+    ctx.stroke();
+    ctx.restore();
+
+    const skillFont = Math.max(10, Math.round(14.5 * s));
+    ctx.font = `800 ${skillFont}px "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = Math.max(2, 3.2 * s);
+    ctx.strokeStyle = 'rgba(8, 8, 12, 0.92)';
+    ctx.strokeText(f.skillName, L.barCenterX, L.barCenterY + 0.5 * s);
+    ctx.fillStyle = '#fcf7ec';
+    ctx.fillText(f.skillName, L.barCenterX, L.barCenterY + 0.5 * s);
+
+    // B. CHARACTER NAME DIRECTLY BELOW BAR
+    const nameFont = Math.max(9.5, Math.round(12.2 * s));
+    ctx.font = `700 ${nameFont}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = Math.max(2.2, 3.4 * s);
+    ctx.strokeStyle = 'rgba(6, 7, 11, 0.95)';
+    ctx.strokeText(f.name, L.nameX, L.nameY);
+    ctx.fillStyle = agent && resolveAgentSideIsAlly(agent) ? '#dce9ff' : '#ffd6d2';
+    ctx.fillText(f.name, L.nameX, L.nameY);
+
+    // C. LARGE HOLLOW RING ON INNER END (DUAL FLOWING ARCS)
+    const rx = L.ringX, ry = L.ringY, rr = L.ringR;
+    const rs = f.ringState;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(rx, ry, rr * 0.92, 0, Math.PI * 2);
+    ctx.fillStyle = rs.mode !== 'empty' ? 'rgba(10, 10, 16, 0.62)' : 'rgba(10, 10, 16, 0.24)';
+    ctx.fill();
+
+    if (rs.flowActive) {
+      const ph = rs.flowPhase;
+      const pulse = 0.72 + Math.sin(ph * 2.2) * 0.28;
+
+      const halo = ctx.createRadialGradient(rx, ry, rr * 0.48, rx, ry, rr * 1.24);
+      halo.addColorStop(0.0, 'rgba(0,0,0,0)');
+      halo.addColorStop(0.68, style.glow);
+      halo.addColorStop(1.0, 'rgba(0,0,0,0)');
+      ctx.beginPath();
+      ctx.arc(rx, ry, rr * 1.24, 0, Math.PI * 2);
+      ctx.fillStyle = halo;
+      ctx.globalAlpha = 0.65 * pulse;
+      ctx.fill();
+      ctx.globalAlpha = 1.0;
+
+      for (let k = 0; k < 2; k++) {
+        const a0 = ph * (k === 0 ? 1.55 : -2.1) + k * Math.PI;
+        const arcR = rr * (k === 0 ? 0.88 : 0.72);
+        ctx.beginPath();
+        ctx.arc(rx, ry, arcR, a0, a0 + Math.PI * 0.85);
+        ctx.strokeStyle = k === 0 ? '#fff4cf' : style.bright;
+        ctx.lineWidth = Math.max(1.6, (k === 0 ? 3.2 : 2.2) * s);
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(rx, ry, arcR, a0 + Math.PI, a0 + Math.PI * 1.68);
+        ctx.strokeStyle = style.primary;
+        ctx.lineWidth = Math.max(1.2, 2.0 * s);
+        ctx.stroke();
+      }
+    }
+
+    ctx.beginPath();
+    ctx.arc(rx, ry, rr, 0, Math.PI * 2);
+    ctx.strokeStyle = rs.flashT > 0.05 ? '#fff8de' : style.bright;
+    ctx.lineWidth = Math.max(1.8, 3.0 * s);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(rx, ry, rr * 0.80, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255, 240, 210, 0.32)';
+    ctx.lineWidth = Math.max(0.8, 1.1 * s);
+    ctx.stroke();
+
+    for (let tIdx = 0; tIdx < 4; tIdx++) {
+      const ang = tIdx * Math.PI * 0.5;
+      ctx.beginPath();
+      ctx.moveTo(rx + Math.cos(ang) * rr * 0.86, ry + Math.sin(ang) * rr * 0.86);
+      ctx.lineTo(rx + Math.cos(ang) * rr * 1.12, ry + Math.sin(ang) * rr * 1.12);
+      ctx.strokeStyle = style.bright;
+      ctx.lineWidth = Math.max(1.1, 1.6 * s);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // D. 3D-TO-2D POLYHEDRAL DICE ROW ABOVE THE BAR (INNER TO OUTER)
+    for (let i = 0; i < L.slots.length; i++) {
+      const slot = L.slots[i];
+      ctx.beginPath();
+      ctx.arc(slot.x, slot.y, slot.size * 0.34, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255, 245, 225, 0.16)';
+      ctx.lineWidth = Math.max(0.8, 1.1 * s);
+      ctx.stroke();
+    }
+
+    for (let di = 0; di < f.barDice.length; di++) {
+      const die = f.barDice[di];
+      const req = barReqs[di];
+      if (!die || !die.inBar || !req) continue;
+      const slot = L.slots[die.homeSlotIdx] || L.slots[di];
+      if (!slot) continue;
+
+      const isProjectedSrc = rs.mode === 'project' && rs.dieRef === die;
+      if (isProjectedSrc || die.locked) {
+        ctx.beginPath();
+        ctx.arc(slot.x, slot.y, slot.size * 0.56, 0, Math.PI * 2);
+        ctx.strokeStyle = isProjectedSrc ? '#ffe28a' : 'rgba(255, 218, 128, 0.65)';
+        ctx.lineWidth = Math.max(1.2, 1.9 * s);
+        ctx.stroke();
+      }
+
+      const drawSz = slot.size * 1.24;
+      ctx.drawImage(
+        this.diceRenderer.canvas,
+        req.atlasX, req.atlasY, req.atlasSize, req.atlasSize,
+        slot.x - drawSz * 0.5, slot.y - drawSz * 0.5, drawSz, drawSz,
+      );
+
+      if (!die.shattering) {
+        const rangeFont = Math.max(8, Math.round(9.8 * s));
+        ctx.font = `800 ${rangeFont}px "Segoe UI", "Arial Narrow", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const rangeY = slot.y - slot.size * 0.68;
+        ctx.lineWidth = Math.max(1.8, 2.6 * s);
+        ctx.strokeStyle = 'rgba(6, 7, 11, 0.96)';
+        ctx.strokeText(die.rangeLabel, slot.x, rangeY);
+        ctx.fillStyle = '#f5e8c8';
+        ctx.fillText(die.rangeLabel, slot.x, rangeY);
+      }
+
+      if (die.showNumber && !die.shattering) {
+        const numFont = Math.max(10, Math.round(14.5 * s));
+        ctx.font = `900 ${numFont}px "Segoe UI", "Arial Narrow", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const txt = `${die.value}`;
+        ctx.lineWidth = Math.max(2.4, 3.8 * s);
+        ctx.strokeStyle = 'rgba(7, 7, 12, 0.96)';
+        ctx.strokeText(txt, slot.x, slot.y + 0.5 * s);
+        ctx.fillStyle = isProjectedSrc ? '#fff2a6' : '#ffffff';
+        ctx.fillText(txt, slot.x, slot.y + 0.5 * s);
+      }
+    }
+
+    // E. BIG RING DIE: HOLOGRAM PROJECTION (CLASH) VS PHYSICAL ENTRY (ATTACK)
+    if (rs.mode !== 'empty' && ringReq) {
+      const srcSlot = L.slots[Math.max(0, Math.min(L.slots.length - 1, rs.fromSlotIdx))] || { x: L.barCenterX, y: L.diceRowY, size: L.diceSize };
+      const p = Math.max(0, Math.min(1, rs.progress));
+      const ease = 1 - Math.pow(1 - p, 3);
+
+      if (rs.mode === 'project') {
+        const ctrlX = (srcSlot.x + rx) * 0.5;
+        const ctrlY = Math.min(srcSlot.y, ry) - 20 * s;
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(srcSlot.x, srcSlot.y);
+        ctx.quadraticCurveTo(ctrlX, ctrlY, rx, ry);
+        ctx.strokeStyle = style.glow;
+        ctx.lineWidth = Math.max(2.5, 6.5 * s) * (1.15 - p * 0.35);
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(srcSlot.x, srcSlot.y);
+        ctx.quadraticCurveTo(ctrlX, ctrlY, rx, ry);
+        ctx.strokeStyle = '#fff4cf';
+        ctx.lineWidth = Math.max(1.1, 2.2 * s);
+        ctx.stroke();
+
+        if (p < 0.95) {
+          const omt = 1 - ease;
+          const gx = omt * omt * srcSlot.x + 2 * omt * ease * ctrlX + ease * ease * rx;
+          const gy = omt * omt * srcSlot.y + 2 * omt * ease * ctrlY + ease * ease * ry;
+          const ghostSz = L.diceSize * (0.9 + ease * 0.65);
+          ctx.globalAlpha = 0.72;
+          ctx.drawImage(
+            this.diceRenderer.canvas,
+            ringReq.atlasX, ringReq.atlasY, ringReq.atlasSize, ringReq.atlasSize,
+            gx - ghostSz * 0.5, gy - ghostSz * 0.5, ghostSz, ghostSz,
+          );
+        }
+        ctx.restore();
+
+        if (p >= 0.35) {
+          const appear = Math.min(1, (p - 0.35) / 0.45);
+          const ringDieSz = rr * 1.85 * (0.65 + appear * 0.35);
+          ctx.save();
+          ctx.globalAlpha = appear * 0.95;
+          ctx.drawImage(
+            this.diceRenderer.canvas,
+            ringReq.atlasX, ringReq.atlasY, ringReq.atlasSize, ringReq.atlasSize,
+            rx - ringDieSz * 0.5, ry - ringDieSz * 0.5, ringDieSz, ringDieSz,
+          );
+          ctx.restore();
+        }
+      } else if (rs.mode === 'enter') {
+        const ctrlX = (srcSlot.x + rx) * 0.5;
+        const ctrlY = Math.min(srcSlot.y, ry) - 16 * s;
+        const omt = 1 - ease;
+        const dx = omt * omt * srcSlot.x + 2 * omt * ease * ctrlX + ease * ease * rx;
+        const dy = omt * omt * srcSlot.y + 2 * omt * ease * ctrlY + ease * ease * ry;
+        const drawSz = (L.diceSize * 1.2 + (rr * 1.92 - L.diceSize * 1.2) * ease) * (1 - rs.consumeT * 0.2);
+
+        if (p < 0.92) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(srcSlot.x, srcSlot.y);
+          ctx.quadraticCurveTo(ctrlX, ctrlY, dx, dy);
+          ctx.strokeStyle = style.bright;
+          ctx.globalAlpha = 0.55 * (1 - p * 0.5);
+          ctx.lineWidth = Math.max(1.5, 3.2 * s);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, 1 - rs.consumeT * 1.05);
+        ctx.drawImage(
+          this.diceRenderer.canvas,
+          ringReq.atlasX, ringReq.atlasY, ringReq.atlasSize, ringReq.atlasSize,
+          dx - drawSz * 0.5, dy - drawSz * 0.5, drawSz, drawSz,
+        );
+        ctx.restore();
+      }
+
+      if (rs.dieRef && rs.consumeT < 0.85) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, 1 - rs.consumeT * 1.15);
+        const rf = Math.max(8.5, Math.round(10.5 * s));
+        ctx.font = `800 ${rf}px "Segoe UI", "Arial Narrow", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = Math.max(2, 3 * s);
+        ctx.strokeStyle = 'rgba(6, 7, 11, 0.96)';
+        ctx.strokeText(rs.dieRef.rangeLabel, rx, ry - rr - 9 * s);
+        ctx.fillStyle = '#f7ebd0';
+        ctx.fillText(rs.dieRef.rangeLabel, rx, ry - rr - 9 * s);
+        ctx.restore();
+      }
+
+      if (rs.showNumber && rs.consumeT < 0.85) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, 1 - rs.consumeT * 1.15);
+        const bigFont = Math.max(14, Math.round(27 * s));
+        ctx.font = `900 ${bigFont}px "Impact", "Arial Narrow", "Segoe UI", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const txt = `${rs.value}`;
+        ctx.lineWidth = Math.max(3, 5.2 * s);
+        ctx.strokeStyle = 'rgba(8, 6, 12, 0.96)';
+        ctx.strokeText(txt, rx, ry + 1 * s);
+        ctx.fillStyle = rs.flashT > 0.1 ? '#ffffff' : '#fff7dc';
+        ctx.fillText(txt, rx, ry + 1 * s);
+        ctx.restore();
+      }
+    }
+
+    // F. HIT-ONLY EFFECT BANNER DIRECTLY BELOW MODULE
+    if (f.effectBanner.visible && f.effectBanner.text) {
+      const eb = f.effectBanner;
+      const pop = Math.min(1, eb.t / 0.11);
+      const slideX = (1 - pop) * (-dir * 14 * s);
+      const efFont = Math.max(9.5, Math.round((eb.isMajor ? 12.6 : 11.4) * s));
+      ctx.font = `800 ${efFont}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+      const tw = ctx.measureText(eb.text).width;
+      const bw = tw + 20 * s;
+      const bh = 19 * s;
+      const ex = L.effectX + slideX;
+      const ey = L.effectY;
+
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, pop * 1.2);
+      const sk = 6 * s;
+      ctx.beginPath();
+      ctx.moveTo(ex - bw * 0.5 + sk, ey - bh * 0.5);
+      ctx.lineTo(ex + bw * 0.5, ey - bh * 0.5);
+      ctx.lineTo(ex + bw * 0.5 - sk, ey + bh * 0.5);
+      ctx.lineTo(ex - bw * 0.5, ey + bh * 0.5);
+      ctx.closePath();
+      ctx.fillStyle = eb.isMajor ? 'rgba(74, 22, 18, 0.94)' : 'rgba(14, 14, 21, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = eb.color;
+      ctx.lineWidth = Math.max(1.0, 1.4 * s);
+      ctx.stroke();
+
+      ctx.fillStyle = eb.color;
+      ctx.fillRect(ex - bw * 0.5 + sk * 0.5, ey - bh * 0.5, 3 * s, bh);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = eb.isMajor ? '#ffe48a' : '#fff7e8';
+      ctx.fillText(eb.text, ex + 1.5 * s, ey + 0.5 * s);
+      ctx.restore();
+    }
+
+    // G. HIT-ONLY UNIFIED CRIMSON BEZIER VECTOR DAMAGE-TYPE ICON DIRECTLY BELOW RING
+    if (f.hitDamageIcon.visible) {
+      this._drawDamageTypeIcon(ctx, L.dmgIconX, L.dmgIconY, L.dmgIconR, f.hitDamageIcon.dmgType, f.hitDamageIcon.t, s);
+    }
+
+    ctx.restore();
+  }
+
+  _drawDamageTypeIcon(ctx, cx, cy, r, dmgType, elapsed, s) {
+    const pal = DAMAGE_ICON_RED_PALETTE;
+    const pop = Math.min(1, elapsed / 0.11);
+    const sc = pop < 0.62
+      ? (0.50 + (pop / 0.62) * 0.72)
+      : (1.22 - ((pop - 0.62) / 0.38) * 0.22);
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(sc, sc);
+
+    const outer = r * 1.02;
+    const mid = r * 0.90;
+    const cut = outer * 0.40;
+    ctx.beginPath();
+    ctx.moveTo(0, -outer);
+    ctx.lineTo(outer - cut * 0.55, -outer + cut * 0.55);
+    ctx.lineTo(outer, 0);
+    ctx.lineTo(outer - cut * 0.55, outer - cut * 0.55);
+    ctx.lineTo(0, outer);
+    ctx.lineTo(-(outer - cut * 0.55), outer - cut * 0.55);
+    ctx.lineTo(-outer, 0);
+    ctx.lineTo(-(outer - cut * 0.55), -outer + cut * 0.55);
+    ctx.closePath();
+
+    const bgGrad = ctx.createLinearGradient(0, -outer, 0, outer);
+    bgGrad.addColorStop(0.0, pal.casingBgTop);
+    bgGrad.addColorStop(1.0, pal.casingBgBot);
+    ctx.fillStyle = bgGrad;
+    ctx.fill();
+    ctx.strokeStyle = pal.casingOuter;
+    ctx.lineWidth = Math.max(2.2, 3.2 * s);
+    ctx.stroke();
+    ctx.strokeStyle = pal.rimMain;
+    ctx.lineWidth = Math.max(1.2, 1.8 * s);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(0, -mid);
+    ctx.lineTo(mid * 0.72, -mid * 0.72);
+    ctx.lineTo(mid, 0);
+    ctx.lineTo(mid * 0.72, mid * 0.72);
+    ctx.lineTo(0, mid);
+    ctx.lineTo(-mid * 0.72, mid * 0.72);
+    ctx.lineTo(-mid, 0);
+    ctx.lineTo(-mid * 0.72, -mid * 0.72);
+    ctx.closePath();
+    ctx.strokeStyle = pal.rimBright;
+    ctx.lineWidth = Math.max(0.7, 0.95 * s);
+    ctx.stroke();
+
+    if (dmgType === 'slash') {
+      const bladeGrad = ctx.createLinearGradient(-r * 0.55, r * 0.55, r * 0.65, -r * 0.65);
+      bladeGrad.addColorStop(0.0, pal.bodyDark);
+      bladeGrad.addColorStop(0.45, pal.bodyMain);
+      bladeGrad.addColorStop(1.0, pal.bodyBright);
+
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.54, r * 0.50);
+      ctx.bezierCurveTo(-r * 0.34, -r * 0.14, r * 0.08, -r * 0.56, r * 0.66, -r * 0.60);
+      ctx.bezierCurveTo(r * 0.34, -r * 0.16, r * 0.04, r * 0.24, -r * 0.32, r * 0.58);
+      ctx.closePath();
+      ctx.fillStyle = bladeGrad;
+      ctx.fill();
+      ctx.strokeStyle = pal.casingOuter;
+      ctx.lineWidth = Math.max(1.0, 1.4 * s);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.46, r * 0.34);
+      ctx.bezierCurveTo(-r * 0.26, -r * 0.14, r * 0.10, -r * 0.50, r * 0.64, -r * 0.59);
+      ctx.bezierCurveTo(r * 0.26, -r * 0.36, -r * 0.10, -r * 0.06, -r * 0.38, r * 0.40);
+      ctx.closePath();
+      const edgeGrad = ctx.createLinearGradient(-r * 0.4, r * 0.3, r * 0.6, -r * 0.6);
+      edgeGrad.addColorStop(0.0, pal.edgeGlow);
+      edgeGrad.addColorStop(1.0, pal.specular);
+      ctx.fillStyle = edgeGrad;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.36, r * 0.46);
+      ctx.quadraticCurveTo(-r * 0.04, r * 0.02, r * 0.40, -r * 0.38);
+      ctx.strokeStyle = pal.casingOuter;
+      ctx.lineWidth = Math.max(0.9, 1.3 * s);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.06, r * 0.58);
+      ctx.bezierCurveTo(r * 0.24, r * 0.34, r * 0.48, r * 0.04, r * 0.60, -r * 0.24);
+      ctx.bezierCurveTo(r * 0.44, r * 0.10, r * 0.22, r * 0.38, -r * 0.18, r * 0.62);
+      ctx.closePath();
+      ctx.fillStyle = pal.edgeGlow;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.58, r * 0.36);
+      ctx.lineTo(-r * 0.28, r * 0.64);
+      ctx.lineTo(-r * 0.38, r * 0.70);
+      ctx.lineTo(-r * 0.64, r * 0.44);
+      ctx.closePath();
+      ctx.fillStyle = pal.rimBright;
+      ctx.fill();
+    } else if (dmgType === 'pierce') {
+      ctx.save();
+      ctx.translate(r * 0.18, -r * 0.18);
+      ctx.rotate(-Math.PI * 0.25);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, r * 0.16, r * 0.42, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = pal.rimBright;
+      ctx.lineWidth = Math.max(1.1, 1.7 * s);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.64, r * 0.62);
+      ctx.lineTo(-r * 0.04, r * 0.02);
+      ctx.strokeStyle = pal.bodyDark;
+      ctx.lineWidth = Math.max(2.6, 3.8 * s);
+      ctx.lineCap = 'round';
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.62, r * 0.59);
+      ctx.lineTo(-r * 0.06, r * 0.03);
+      ctx.strokeStyle = pal.rimBright;
+      ctx.lineWidth = Math.max(0.9, 1.3 * s);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.06, -r * 0.06);
+      ctx.quadraticCurveTo(-r * 0.26, -r * 0.34, -r * 0.44, -r * 0.26);
+      ctx.quadraticCurveTo(-r * 0.22, -r * 0.08, -r * 0.16, r * 0.06);
+      ctx.closePath();
+      ctx.fillStyle = pal.bodyBright;
+      ctx.fill();
+      ctx.strokeStyle = pal.casingOuter;
+      ctx.lineWidth = Math.max(0.8, 1.1 * s);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(r * 0.06, r * 0.06);
+      ctx.quadraticCurveTo(r * 0.34, r * 0.26, r * 0.26, r * 0.44);
+      ctx.quadraticCurveTo(r * 0.08, r * 0.22, -r * 0.06, r * 0.16);
+      ctx.closePath();
+      ctx.fillStyle = pal.bodyDark;
+      ctx.fill();
+      ctx.strokeStyle = pal.casingOuter;
+      ctx.lineWidth = Math.max(0.8, 1.1 * s);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(r * 0.70, -r * 0.68);
+      ctx.bezierCurveTo(r * 0.32, -r * 0.52, r * 0.02, -r * 0.32, -r * 0.10, -r * 0.06);
+      ctx.lineTo(-r * 0.02, r * 0.02);
+      ctx.closePath();
+      const litGrad = ctx.createLinearGradient(-r * 0.1, -r * 0.1, r * 0.7, -r * 0.7);
+      litGrad.addColorStop(0.0, pal.bodyBright);
+      litGrad.addColorStop(1.0, pal.specular);
+      ctx.fillStyle = litGrad;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(r * 0.70, -r * 0.68);
+      ctx.lineTo(-r * 0.02, r * 0.02);
+      ctx.lineTo(r * 0.06, r * 0.10);
+      ctx.bezierCurveTo(r * 0.32, -r * 0.02, r * 0.52, -r * 0.32, r * 0.70, -r * 0.68);
+      ctx.closePath();
+      ctx.fillStyle = pal.bodyMain;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.06, r * 0.06);
+      ctx.lineTo(r * 0.68, -r * 0.66);
+      ctx.strokeStyle = pal.specular;
+      ctx.lineWidth = Math.max(0.9, 1.3 * s);
+      ctx.stroke();
+    } else {
+      // blunt
+      ctx.beginPath();
+      const sx0 = r * 0.30, sy0 = r * 0.30;
+      const starPts = 5;
+      for (let i = 0; i < starPts * 2; i++) {
+        const a = -0.55 + (i / (starPts * 2)) * Math.PI * 2;
+        const rad = i % 2 === 0 ? r * 0.42 : r * 0.16;
+        const px = sx0 + Math.cos(a) * rad;
+        const py = sy0 + Math.sin(a) * rad;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      const burstGrad = ctx.createRadialGradient(sx0, sy0, r * 0.04, sx0, sy0, r * 0.42);
+      burstGrad.addColorStop(0.0, pal.specular);
+      burstGrad.addColorStop(0.55, pal.bodyBright);
+      burstGrad.addColorStop(1.0, pal.rimMain);
+      ctx.fillStyle = burstGrad;
+      ctx.fill();
+      ctx.strokeStyle = pal.casingOuter;
+      ctx.lineWidth = Math.max(0.8, 1.1 * s);
+      ctx.stroke();
+
+      ctx.save();
+      ctx.translate(-r * 0.06, -r * 0.04);
+      ctx.rotate(-0.68);
+
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.10, 0);
+      ctx.lineTo(r * 0.10, 0);
+      ctx.lineTo(r * 0.13, r * 0.62);
+      ctx.lineTo(-r * 0.13, r * 0.62);
+      ctx.closePath();
+      ctx.fillStyle = pal.bodyDark;
+      ctx.fill();
+      ctx.strokeStyle = pal.casingOuter;
+      ctx.lineWidth = Math.max(0.9, 1.2 * s);
+      ctx.stroke();
+
+      ctx.fillStyle = pal.rimBright;
+      ctx.fillRect(-r * 0.16, -r * 0.02, r * 0.32, r * 0.11);
+
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.46, -r * 0.56);
+      ctx.lineTo(r * 0.46, -r * 0.56);
+      ctx.lineTo(r * 0.58, -r * 0.42);
+      ctx.lineTo(r * 0.58, -r * 0.14);
+      ctx.lineTo(r * 0.44, 0.0);
+      ctx.lineTo(-r * 0.44, 0.0);
+      ctx.lineTo(-r * 0.58, -r * 0.14);
+      ctx.lineTo(-r * 0.58, -r * 0.42);
+      ctx.closePath();
+      ctx.fillStyle = pal.bodyMain;
+      ctx.fill();
+      ctx.strokeStyle = pal.casingOuter;
+      ctx.lineWidth = Math.max(1.1, 1.5 * s);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.44, -r * 0.54);
+      ctx.lineTo(r * 0.44, -r * 0.54);
+      ctx.lineTo(r * 0.50, -r * 0.36);
+      ctx.lineTo(-r * 0.50, -r * 0.36);
+      ctx.closePath();
+      const topGrad = ctx.createLinearGradient(0, -r * 0.54, 0, -r * 0.36);
+      topGrad.addColorStop(0.0, pal.specular);
+      topGrad.addColorStop(1.0, pal.bodyBright);
+      ctx.fillStyle = topGrad;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.50, -r * 0.18);
+      ctx.lineTo(r * 0.50, -r * 0.18);
+      ctx.lineTo(r * 0.42, -r * 0.02);
+      ctx.lineTo(-r * 0.42, -r * 0.02);
+      ctx.closePath();
+      ctx.fillStyle = pal.bodyDark;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(r * 0.48, -r * 0.48);
+      ctx.lineTo(r * 0.56, -r * 0.40);
+      ctx.lineTo(r * 0.56, -r * 0.16);
+      ctx.lineTo(r * 0.48, -r * 0.08);
+      ctx.closePath();
+      ctx.fillStyle = pal.edgeGlow;
+      ctx.fill();
+      ctx.restore();
+
+      ctx.beginPath();
+      ctx.moveTo(r * 0.06, r * 0.64);
+      ctx.quadraticCurveTo(r * 0.44, r * 0.60, r * 0.66, r * 0.14);
+      ctx.strokeStyle = pal.edgeGlow;
+      ctx.lineWidth = Math.max(1.0, 1.5 * s);
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  _drawVfx(ctx, vp, view, width, height) {
+    for (const sl of this.slashes) {
+      const p = projectWorldPoint(sl.worldPos, vp, view, width, height);
+      if (!p.visible) continue;
+      const rawS = computeCharacterBoundScale(sl.worldPos, vp, view, width, height);
+      const s = Math.max(0.55, Math.min(1.45, rawS * 1.35));
+      const t = sl.life / sl.maxLife;
+      const alpha = Math.max(0, 1 - t);
+
+      ctx.save();
+      if (sl.type === 'clash_ring') {
+        const esc = sl.escalation || 1;
+        const ringT = Math.min(1, sl.life / 0.40);
+        const ringAlpha = Math.max(0, 1 - ringT);
+
+        if (ringAlpha > 0.01) {
+          const r = (20 + ringT * (84 + esc * 18)) * s;
+          ctx.beginPath();
+          ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(255, 236, 168, ${ringAlpha * 0.94})`;
+          ctx.lineWidth = Math.max(1.8, ((5.4 + esc * 1.0) * (1 - ringT)) * s);
+          ctx.stroke();
+
+          ctx.save();
+          ctx.translate(p.sx, p.sy);
+          ctx.globalAlpha = ringAlpha;
+
+          const coreR = (26 + esc * 6) * s * (1 - ringT * 0.45);
+          const coreGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, coreR);
+          coreGrad.addColorStop(0.0, '#ffffff');
+          coreGrad.addColorStop(0.38, 'rgba(255, 224, 126, 0.85)');
+          coreGrad.addColorStop(1.0, 'rgba(255, 130, 38, 0)');
+          ctx.beginPath();
+          ctx.arc(0, 0, coreR, 0, Math.PI * 2);
+          ctx.fillStyle = coreGrad;
+          ctx.fill();
+
+          const rayCount = sl.flareRays || 8;
+          for (let ri = 0; ri < rayCount; ri++) {
+            const a = (ri / rayCount) * Math.PI * 2 + sl.tiltAngle;
+            const len = ((ri % 2 === 0 ? 58 : 34) + esc * 12 + ringT * 26) * s;
+            const g = ctx.createLinearGradient(0, 0, Math.cos(a) * len, Math.sin(a) * len);
+            g.addColorStop(0.0, '#ffffff');
+            g.addColorStop(0.45, 'rgba(255, 214, 108, 0.78)');
+            g.addColorStop(1.0, 'rgba(255, 120, 32, 0)');
+            ctx.strokeStyle = g;
+            ctx.lineWidth = Math.max(1.1, (ri % 2 === 0 ? 2.4 : 1.4) * s * (1 - ringT * 0.5));
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(Math.cos(a) * len, Math.sin(a) * len);
+            ctx.stroke();
+          }
+
+          for (let ci = 0; ci < sl.slashCuts.length; ci++) {
+            const cut = sl.slashCuts[ci];
+            ctx.save();
+            ctx.rotate(cut.angle);
+            ctx.translate(0, cut.offset * s);
+            const len = cut.len + ringT * 38 * s;
+            const g = ctx.createLinearGradient(-len, 0, len, 0);
+            g.addColorStop(0.0, 'rgba(255,180,72,0)');
+            g.addColorStop(0.42, 'rgba(255,220,124,0.88)');
+            g.addColorStop(0.5, '#ffffff');
+            g.addColorStop(0.58, 'rgba(255,190,82,0.88)');
+            g.addColorStop(1.0, 'rgba(255,110,32,0)');
+            ctx.fillStyle = g;
+            ctx.fillRect(-len, -cut.thick * 0.45 * s, len * 2, cut.thick * 0.9 * s);
+            ctx.restore();
+          }
+          ctx.restore();
+        }
+
+        const motion = evalClashCounterMotion(t, sl.peakScale);
+        const jitterX = motion.shakeAmp > 0 ? Math.sin(sl.life * 105 + sl.clashCount) * (4.0 + esc * 1.0) * s * motion.shakeAmp : 0;
+        const jitterY = motion.shakeAmp > 0 ? Math.cos(sl.life * 128 + sl.clashCount * 2) * (3.2 + esc * 0.8) * s * motion.shakeAmp : 0;
+        const cx = p.sx + sl.ox * s + jitterX;
+        const cy = p.sy + sl.oy * s + jitterY;
+        const cFont = Math.max(26, Math.round(sl.baseFontPx * s * sl.sceneScale));
+        const txt = `${sl.clashCount}`;
+
+        for (let pi = 0; pi < sl.particles.length; pi++) {
+          const pt = sl.particles[pi];
+          if (pt.life >= pt.maxLife) continue;
+          const pa = Math.max(0, 1 - pt.life / pt.maxLife);
+          const px = p.sx + pt.x * s;
+          const py = p.sy + pt.y * s;
+          ctx.save();
+          ctx.globalAlpha = pa;
+          ctx.strokeStyle = pt.color;
+          ctx.lineWidth = Math.max(1.2, pt.size * s * pa);
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(px - pt.vx * 0.028 * s, py - pt.vy * 0.028 * s);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        if (sl.clashCount > 0) {
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.globalAlpha = motion.alpha;
+
+          if (sl.electricArcs.length > 0 && t < 0.58) {
+            const arcAlpha = Math.max(0, 1 - t / 0.58);
+            ctx.save();
+            ctx.globalAlpha = motion.alpha * arcAlpha;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            for (let ai = 0; ai < sl.electricArcs.length; ai++) {
+              const arc = sl.electricArcs[ai];
+              ctx.beginPath();
+              for (let k = 0; k < arc.pts.length; k++) {
+                const pt = arc.pts[k];
+                const jx = k > 0 ? Math.sin(sl.life * 65 + k * 2 + arc.phase) * 3.0 * s : 0;
+                const jy = k > 0 ? Math.cos(sl.life * 72 + k * 3 + arc.phase) * 3.0 * s : 0;
+                if (k === 0) ctx.moveTo(pt.x * s + jx, pt.y * s + jy);
+                else ctx.lineTo(pt.x * s + jx, pt.y * s + jy);
+              }
+              ctx.strokeStyle = 'rgba(255, 212, 92, 0.9)';
+              ctx.lineWidth = Math.max(1.6, 2.8 * s);
+              ctx.stroke();
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = Math.max(0.8, 1.2 * s);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+
+          ctx.font = `900 italic ${cFont}px "Impact", "Arial Black", "Segoe UI", sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          for (let gi = 0; gi < sl.afterimages.length; gi++) {
+            const gh = sl.afterimages[gi];
+            if (t >= gh.maxT) continue;
+            const gp = t / gh.maxT;
+            ctx.save();
+            ctx.translate(gh.lagX * s * (1 + gp * 0.85), gh.lagY * s * (1 + gp * 0.85));
+            ctx.rotate(sl.tiltAngle * 1.12);
+            const gScale = motion.scale * (gh.scaleMul - gp * 0.25);
+            ctx.scale(gScale, gScale);
+            ctx.globalAlpha = motion.alpha * (1 - gp) * 0.48;
+            ctx.lineWidth = Math.max(4, 8 * s);
+            ctx.strokeStyle = gh.tint;
+            ctx.strokeText(txt, 0, 0);
+            ctx.fillStyle = gh.tint;
+            ctx.fillText(txt, 0, 0);
+            ctx.restore();
+          }
+
+          ctx.rotate(sl.tiltAngle);
+          ctx.scale(motion.scale, motion.scale);
+
+          ctx.lineWidth = Math.max(6, (11.5 + esc * 1.6) * s);
+          ctx.strokeStyle = 'rgba(255, 112, 32, 0.82)';
+          ctx.lineJoin = 'round';
+          ctx.strokeText(txt, 0, 0);
+
+          ctx.lineWidth = Math.max(3.6, 6.4 * s);
+          ctx.strokeStyle = 'rgba(18, 6, 8, 0.98)';
+          ctx.strokeText(txt, 0, 0);
+
+          if (t < 0.08) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText(txt, 0, 0);
+          } else {
+            const numGrad = ctx.createLinearGradient(0, -cFont * 0.5, 0, cFont * 0.5);
+            numGrad.addColorStop(0.0, '#ffffff');
+            numGrad.addColorStop(0.32, '#fff5ae');
+            numGrad.addColorStop(0.72, '#ffbe3b');
+            numGrad.addColorStop(1.0, '#f25818');
+            ctx.fillStyle = numGrad;
+            ctx.fillText(txt, 0, 0);
+          }
+          ctx.restore();
+        }
+      } else if (sl.type === 'slash_arc') {
+        ctx.translate(p.sx, p.sy);
+        ctx.rotate(sl.angle);
+        ctx.scale(sl.dir, 1);
+        ctx.globalAlpha = alpha;
+        const r = (48 + t * 18) * s;
+        ctx.beginPath();
+        ctx.arc(-18 * s, 0, r, -0.95, 0.95);
+        ctx.strokeStyle = sl.color;
+        ctx.lineWidth = Math.max(2, (11 * (1 - t * 0.6)) * s);
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(-16 * s, 0, r * 0.96, -0.82, 0.82);
+        ctx.strokeStyle = sl.core;
+        ctx.lineWidth = Math.max(1, (4.2 * (1 - t * 0.5)) * s);
+        ctx.stroke();
+      } else if (sl.type === 'tracer') {
+        const fp = projectWorldPoint(sl.fromPos, vp, view, width, height);
+        ctx.globalAlpha = alpha;
+        ctx.beginPath();
+        ctx.moveTo(fp.sx, fp.sy);
+        ctx.lineTo(p.sx, p.sy);
+        ctx.strokeStyle = sl.color;
+        ctx.lineWidth = Math.max(2, 5.5 * s * (1 - t * 0.6));
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(fp.sx, fp.sy);
+        ctx.lineTo(p.sx, p.sy);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = Math.max(1, 2.0 * s);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    for (const sp of this.sparks) {
+      const p = projectWorldPoint(sp.worldPos, vp, view, width, height);
+      if (!p.visible) continue;
+      const a = Math.max(0, 1 - sp.life / sp.maxLife);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.strokeStyle = sp.color;
+      ctx.lineWidth = Math.max(1.2, sp.size * a);
+      ctx.beginPath();
+      ctx.moveTo(p.sx + sp.ox, p.sy + sp.oy);
+      ctx.lineTo(p.sx + sp.ox - sp.vx * 0.028, p.sy + sp.oy - sp.vy * 0.028);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  _drawPopups(ctx, vp, view, width, height) {
+    for (const pop of this.popups) {
+      const p = projectWorldPoint(pop.worldPos, vp, view, width, height);
+      if (!p.visible) continue;
+      const rawS = computeCharacterBoundScale(pop.worldPos, vp, view, width, height);
+      const s = Math.max(0.60, Math.min(1.45, rawS * 1.35));
+      const t = pop.life / pop.maxLife;
+      const rise = Math.pow(t, 0.55) * 44 * s;
+      const alpha = t < 0.72 ? 1.0 : Math.max(0, 1 - (t - 0.72) / 0.28);
+      const popScale = t < 0.14 ? (0.65 + (t / 0.14) * 0.55) : (1.2 - Math.min(0.2, (t - 0.14) * 0.8));
+
+      ctx.save();
+      ctx.translate(p.sx + pop.jitterX * s, p.sy - rise);
+      ctx.scale(popScale, popScale);
+      ctx.globalAlpha = alpha;
+
+      const fontPx = Math.max(16, Math.round((pop.isMajor ? 36 : 28) * s));
+      ctx.font = `900 italic ${fontPx}px "Impact", "Arial Narrow", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = Math.max(3, 5.5 * s);
+      ctx.strokeStyle = pop.stroke;
+      ctx.strokeText(pop.text, 0, 0);
+      ctx.fillStyle = pop.color;
+      ctx.fillText(pop.text, 0, 0);
+
+      if (pop.subTag) {
+        const sf = Math.max(10, Math.round(13 * s));
+        ctx.font = `900 ${sf}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+        ctx.lineWidth = Math.max(2.5, 3.8 * s);
+        ctx.strokeStyle = 'rgba(18, 6, 8, 0.96)';
+        ctx.strokeText(pop.subTag, 0, fontPx * 0.62);
+        ctx.fillStyle = '#ffdf6b';
+        ctx.fillText(pop.subTag, 0, fontPx * 0.62);
+      }
+      ctx.restore();
+    }
+  }
+
+  dispose() {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pointerdown', this._onUnlockAudio);
+      window.removeEventListener('keydown', this._onUnlockAudio);
+    }
+    this.agents.clear();
+    this.exchanges.clear();
+    this.sparks.length = 0;
+    this.slashes.length = 0;
+    this.popups.length = 0;
+    this.diceRenderer.dispose();
+    this.sound.dispose();
+  }
+}
