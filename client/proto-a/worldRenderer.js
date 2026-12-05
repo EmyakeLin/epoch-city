@@ -2374,6 +2374,8 @@ export class WorldRenderer {
       projMatrix: this.camera.projectionMatrix.elements,
       viewProjMatrix: this._viewProjArray,
       fovYRad: this.fovYRad,
+      camFocus: [this.camFocus.x, this.camFocus.y, this.camFocus.z],
+      camDist: this.camDist,
       getAgentWorldPos: (id) => {
         const entry = this.agents.get(id);
         if (!entry) return null;

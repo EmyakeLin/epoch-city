@@ -85,6 +85,61 @@ const DAMAGE_ICON_RED_PALETTE = {
 
 const TEAM_FACTION_MAP = { A: 'f1', B: 'f2', C: 'f3', D: 'f4' };
 
+const ARCHETYPE_BASE_EMBLEM = {
+  katana_duelist: 1,
+  sniper_owl: 2,
+  halberd_bastion: 3,
+  carbine_raider: 4,
+  twinblade_phantom: 5,
+};
+
+const FACTION_TAG_COLORS = {
+  f1: { main: '#1463F3', light: '#60A5FA', dark: '#0B234A', name: '苍蓝同盟' },
+  f2: { main: '#E63229', light: '#FB7185', dark: '#4A0F12', name: '绯红议会' },
+  f3: { main: '#F0A202', light: '#FCD34D', dark: '#4A3106', name: '琥珀财团' },
+  f4: { main: '#00A372', light: '#34D399', dark: '#083D2D', name: '翠影结社' },
+};
+
+const FACILITY_TAG_LABELS = {
+  blackmarket: '黑市',
+  workshop: '工坊',
+  shop: '商店',
+  training: '训练',
+  clinic: '医疗',
+};
+
+function computeDeterministicEmblems(agentList) {
+  const emblemById = new Map();
+  const squadIdxById = new Map();
+  const byFaction = new Map();
+  for (const a of agentList) {
+    if (!a || a.id == null) continue;
+    const fid = a.factionId || TEAM_FACTION_MAP[a.team] || a.team || 'f1';
+    if (!byFaction.has(fid)) byFaction.set(fid, []);
+    byFaction.get(fid).push(a);
+  }
+  for (const list of byFaction.values()) {
+    const used = new Set();
+    let nextExtra = 6;
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      squadIdxById.set(a.id, i + 1);
+      const preferred = ARCHETYPE_BASE_EMBLEM[a.archetypeId] || 1;
+      if (!used.has(preferred)) {
+        used.add(preferred);
+        emblemById.set(a.id, preferred);
+      } else {
+        while (used.has(nextExtra) && nextExtra <= 20) nextExtra += 1;
+        const assigned = nextExtra <= 20 ? nextExtra : ((i % 20) + 1);
+        used.add(assigned);
+        emblemById.set(a.id, assigned);
+        nextExtra += 1;
+      }
+    }
+  }
+  return { emblemById, squadIdxById };
+}
+
 // =========================================================================
 // 1. PURE 3D MATH & WORLD PROJECTION LOCK HELPERS
 // =========================================================================
@@ -1211,6 +1266,8 @@ export class ClashOverlay {
     this.sound = new SoundEngine(Boolean(options.muted));
 
     this.agents = new Map();
+    this.buildings = [];
+    this.buildingsById = new Map();
     this.exchanges = new Map();
     this.sparks = [];
     this.slashes = [];
@@ -1218,6 +1275,18 @@ export class ClashOverlay {
     this._elapsed = 0;
     this._beatSyncTriggers = [];
     this._steppedThisFrame = false;
+    this.myFactionId = options.myFactionId || 'f1';
+    this._emblemByAgentId = new Map();
+    this._squadIdxByAgentId = new Map();
+    this.focus = {
+      hoveredAgentId: null,
+      selectedAgentIds: new Set(),
+      hoveredBuildingId: null,
+      selectedBuildingId: null,
+      activeOpType: null,
+      opStep: 0,
+      hoveredCardAnchor: null,
+    };
 
     this.resize(this.width, this.height);
 
@@ -1242,6 +1311,30 @@ export class ClashOverlay {
     this.sound.setMuted(Boolean(muted));
   }
 
+  setMyFaction(factionId) {
+    if (factionId) this.myFactionId = factionId;
+  }
+
+  setFocusContext(ctx = {}) {
+    if (!ctx || typeof ctx !== 'object') return;
+    if ('hoveredAgentId' in ctx) this.focus.hoveredAgentId = ctx.hoveredAgentId || null;
+    if ('selectedAgentIds' in ctx) {
+      this.focus.selectedAgentIds = new Set(Array.isArray(ctx.selectedAgentIds) ? ctx.selectedAgentIds : []);
+    }
+    if ('hoveredBuildingId' in ctx) this.focus.hoveredBuildingId = ctx.hoveredBuildingId || null;
+    if ('selectedBuildingId' in ctx) this.focus.selectedBuildingId = ctx.selectedBuildingId || null;
+    if ('activeOpType' in ctx) this.focus.activeOpType = ctx.activeOpType || null;
+    if ('opStep' in ctx) this.focus.opStep = Number(ctx.opStep) || 0;
+    if ('hoveredCardAnchor' in ctx) this.focus.hoveredCardAnchor = ctx.hoveredCardAnchor || null;
+  }
+
+  _isMyFaction(agent) {
+    if (!agent) return false;
+    const fid = agent.factionId || TEAM_FACTION_MAP[agent.team] || agent.team;
+    if (this.myFactionId) return fid === this.myFactionId;
+    return resolveAgentSideIsAlly(agent);
+  }
+
   _ensureAgentState(a) {
     const pos = resolveAgentPosition(a);
     const maxHp = Math.max(1, Number(a.maxHp) || 100);
@@ -1257,6 +1350,7 @@ export class ClashOverlay {
         id: a.id,
         name: a.name || String(a.id),
         archetypeId: a.archetypeId || null,
+        weaponName: a.weaponName || '',
         factionId: a.factionId || TEAM_FACTION_MAP[a.team] || a.team || 'f1',
         team: a.team || null,
         side: a.side || null,
@@ -1273,6 +1367,15 @@ export class ClashOverlay {
         balLagDelay: 0,
         staggered,
         retreated,
+        inCombat: Boolean(!retreated && a.inCombat),
+        targetAgentId: a.targetAgentId || null,
+        activeExchangeId: a.activeExchangeId || null,
+        guarding: Boolean(a.guarding),
+        prepared: Boolean(a.prepared),
+        disengaging: Boolean(a.disengaging),
+        moving: Boolean(a.moveTarget || a.animState === 'move'),
+        buildingId: a.buildingId || null,
+        floorIndex: typeof a.floorIndex === 'number' ? a.floorIndex : 0,
         hitFlash: 0,
         statuses: a.statuses ? { ...a.statuses } : {},
         tremorStacks: a.tremorStacks ?? a.statuses?.tremor ?? 0,
@@ -1282,6 +1385,7 @@ export class ClashOverlay {
     } else {
       st.name = a.name || st.name;
       st.archetypeId = a.archetypeId || st.archetypeId;
+      if (a.weaponName) st.weaponName = a.weaponName;
       st.factionId = a.factionId || TEAM_FACTION_MAP[a.team] || a.team || st.factionId;
       st.team = a.team || st.team;
       st.side = a.side || st.side;
@@ -1310,6 +1414,15 @@ export class ClashOverlay {
       st.maxBalance = maxBalance;
       st.staggered = staggered;
       st.retreated = retreated;
+      st.inCombat = Boolean(!retreated && a.inCombat);
+      st.targetAgentId = a.targetAgentId || null;
+      st.activeExchangeId = a.activeExchangeId || null;
+      st.guarding = Boolean(a.guarding);
+      st.prepared = Boolean(a.prepared);
+      st.disengaging = Boolean(a.disengaging);
+      st.moving = Boolean(a.moveTarget || a.animState === 'move');
+      st.buildingId = a.buildingId || null;
+      st.floorIndex = typeof a.floorIndex === 'number' ? a.floorIndex : 0;
       if (a.statuses) st.statuses = { ...a.statuses };
       st.tremorStacks = a.tremorStacks ?? a.statuses?.tremor ?? st.tremorStacks;
     }
@@ -1406,9 +1519,37 @@ export class ClashOverlay {
   syncSnapshot(snapshot, events = []) {
     if (!snapshot || typeof snapshot !== 'object') return;
 
+    if (snapshot.myFactionId) {
+      this.myFactionId = snapshot.myFactionId;
+    }
+
     const agentList = Array.isArray(snapshot.agents)
       ? snapshot.agents
       : (Array.isArray(snapshot.actors) ? snapshot.actors : []);
+
+    const { emblemById, squadIdxById } = computeDeterministicEmblems(agentList);
+    this._emblemByAgentId = emblemById;
+    this._squadIdxByAgentId = squadIdxById;
+
+    if (Array.isArray(snapshot.buildings)) {
+      this.buildings = snapshot.buildings.map((b) => ({
+        id: b.id,
+        name: b.name || b.id,
+        x: Number(b.x) || 0,
+        z: Number(b.z) || 0,
+        width: Number(b.width) || 16,
+        depth: Number(b.depth) || 14,
+        floors: Number(b.floors) || 3,
+        ownerFactionId: b.ownerFactionId || null,
+        capturable: Boolean(b.capturable),
+        captureProgress: Number(b.captureProgress) || 0,
+        capturingFactionId: b.capturingFactionId || null,
+        controlFloorIndex: typeof b.controlFloorIndex === 'number' ? b.controlFloorIndex : 0,
+        facilityKind: b.facilityKind || null,
+        presentFactions: Array.isArray(b.presentFactions) ? b.presentFactions : [],
+      }));
+      this.buildingsById = new Map(this.buildings.map((b) => [b.id, b]));
+    }
 
     const seenAgents = new Set();
     for (const a of agentList) {
@@ -2425,9 +2566,16 @@ export class ClashOverlay {
       this._drawFootRing(ctx, fe.agent, vp, view, width, height, this._elapsed);
     }
 
+    // 1.5 Draw Limbus-Style Clash & Targeting Arcs between active combatants
+    this._drawTargetingArcs(ctx, vp, view, width, height, projCtx);
+
+    // 1.8 Draw 3D Building Capture & Facility Signposts
+    this._drawBuildingTags(ctx, vp, view, width, height, projCtx);
+
     // 2. Collect all active Clash/Strike Floating Modules (100% parity — never dim or hide!)
     const moduleEntries = [];
     const diceRequests = [];
+    const activeModuleAgentIds = new Set();
 
     for (const ex of this.exchanges.values()) {
       for (const fm of ex.fighters.values()) {
@@ -2485,8 +2633,12 @@ export class ClashOverlay {
         }
 
         moduleEntries.push({ fm, agent, layout, style, barReqs, ringReq });
+        activeModuleAgentIds.add(fm.agentId);
       }
     }
+
+    // 2.5 Draw 3D Agent Identity Nameplates (Emblem + Squad # + Name + Status Pill)
+    this._drawAgentIdentityTags(ctx, vp, view, width, height, projCtx, activeModuleAgentIds);
 
     // Render all 3D polyhedral dice into offscreen WebGL1 atlas in one batch
     this.diceRenderer.renderRequests(diceRequests);
@@ -2502,6 +2654,9 @@ export class ClashOverlay {
 
     // 5. Draw Damage Popups
     this._drawPopups(ctx, vp, view, width, height);
+
+    // 6. Draw Active HUD Card <-> 3D Agent Glowing Connector Tether
+    this._drawCardToAgentTether(ctx, vp, view, width, height, projCtx);
 
     ctx.restore();
     this._steppedThisFrame = false;
@@ -3053,16 +3208,42 @@ export class ClashOverlay {
     ctx.fillStyle = '#fcf7ec';
     ctx.fillText(f.skillName, L.barCenterX, L.barCenterY + 0.5 * s);
 
-    // B. CHARACTER NAME DIRECTLY BELOW BAR
+    // B. CHARACTER NAME + MATCHING EMBLEM DIRECTLY BELOW BAR
     const nameFont = Math.max(9.5, Math.round(12.2 * s));
     ctx.font = `700 ${nameFont}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    const isMyAlly = agent ? this._isMyFaction(agent) : resolveAgentSideIsAlly(agent || {});
+    const isFocusedActor = this.focus.hoveredAgentId === f.agentId || this.focus.selectedAgentIds.has(f.agentId);
+    const sqIdx = isMyAlly ? this._squadIdxByAgentId.get(f.agentId) : null;
+    const emblemId = isMyAlly ? this._emblemByAgentId.get(f.agentId) : null;
+    const displayName = sqIdx ? `#${sqIdx} ${f.name}` : f.name;
+    const nameW = ctx.measureText(displayName).width;
+    const embSz = emblemId ? Math.max(10, Math.round(13 * s)) : 0;
+    const totalW = nameW + (embSz > 0 ? embSz + 4 * s : 0);
+    const startX = L.nameX - totalW * 0.5;
+
+    if (isFocusedActor) {
+      const padX = 6 * s;
+      const pillH = Math.max(15, Math.round(18 * s));
+      ctx.save();
+      ctx.fillStyle = 'rgba(12, 18, 30, 0.92)';
+      ctx.strokeStyle = '#ffcb47';
+      ctx.lineWidth = Math.max(1.4, 2.0 * s);
+      ctx.fillRect(startX - padX, L.nameY - pillH * 0.5, totalW + padX * 2, pillH);
+      ctx.strokeRect(startX - padX, L.nameY - pillH * 0.5, totalW + padX * 2, pillH);
+      ctx.restore();
+    }
+
+    if (embSz > 0) {
+      this._drawAgentEmblemMini(ctx, emblemId, startX, L.nameY - embSz * 0.5, embSz, '#F5F2EB', isFocusedActor ? '#F0A202' : '#1463F3');
+    }
+    const textX = embSz > 0 ? startX + embSz + 4 * s + nameW * 0.5 : L.nameX;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineWidth = Math.max(2.2, 3.4 * s);
     ctx.strokeStyle = 'rgba(6, 7, 11, 0.95)';
-    ctx.strokeText(f.name, L.nameX, L.nameY);
-    ctx.fillStyle = agent && resolveAgentSideIsAlly(agent) ? '#dce9ff' : '#ffd6d2';
-    ctx.fillText(f.name, L.nameX, L.nameY);
+    ctx.strokeText(displayName, textX, L.nameY);
+    ctx.fillStyle = isFocusedActor ? '#ffe680' : (isMyAlly ? '#dce9ff' : '#ffd6d2');
+    ctx.fillText(displayName, textX, L.nameY);
 
     // C. LARGE HOLLOW RING ON INNER END (DUAL FLOWING ARCS)
     const rx = L.ringX, ry = L.ringY, rr = L.ringR;
@@ -3856,6 +4037,7 @@ export class ClashOverlay {
     }
   }
 
+
   _drawPopups(ctx, vp, view, width, height) {
     for (const pop of this.popups) {
       const p = projectWorldPoint(pop.worldPos, vp, view, width, height);
@@ -3893,6 +4075,705 @@ export class ClashOverlay {
       }
       ctx.restore();
     }
+  }
+
+  _drawAgentEmblemMini(ctx, emblemId, x, y, size, inkMain = '#F5F2EB', accent = '#1463F3') {
+    ctx.save();
+    ctx.fillStyle = '#12151B';
+    ctx.fillRect(x, y, size, size);
+    const guiDraw = typeof window !== 'undefined' && window.EpochGUI?.RENDER?.drawAgentEmblem;
+    if (typeof guiDraw === 'function') {
+      guiDraw(ctx, emblemId || 1, x, y, size, inkMain, accent);
+    } else {
+      // Lightweight geometric fallback for headless tests
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(x + 1, y + 1, size - 2, size - 2);
+      ctx.fillStyle = inkMain;
+      ctx.beginPath();
+      ctx.moveTo(x + size * 0.5, y + 2);
+      ctx.lineTo(x + size - 2, y + size * 0.5);
+      ctx.lineTo(x + size * 0.5, y + size - 2);
+      ctx.lineTo(x + 2, y + size * 0.5);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  _drawChamferedBox(ctx, x, y, w, h, cut, fill, stroke, lineWidth = 1.4) {
+    const c = Math.min(cut, w * 0.3, h * 0.45);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + w - c, y);
+    ctx.lineTo(x + w, y + c);
+    ctx.lineTo(x + w, y + h);
+    ctx.lineTo(x + c, y + h);
+    ctx.lineTo(x, y + h - c);
+    ctx.closePath();
+    if (fill) {
+      ctx.fillStyle = fill;
+      ctx.fill();
+    }
+    if (stroke) {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = lineWidth;
+      ctx.stroke();
+    }
+  }
+
+  /**
+   * Limbus-Company-style curved clash & targeting arcs linking every combatant to their live target.
+   */
+  _drawTargetingArcs(ctx, vp, view, width, height, projCtx) {
+    const links = [];
+    const seenPairs = new Set();
+
+    // 1. Active exchanges (authoritative clash vs one-sided)
+    for (const ex of this.exchanges.values()) {
+      const a = this.agents.get(ex.sourceId);
+      const b = this.agents.get(ex.targetId);
+      if (!a || !b || a.retreated || b.retreated) continue;
+      const pairKey = ex.unopposed ? `${a.id}->${b.id}` : [a.id, b.id].sort().join('<->');
+      if (seenPairs.has(pairKey)) continue;
+      seenPairs.add(pairKey);
+      links.push({ a, b, isClash: !ex.unopposed });
+    }
+
+    // 2. Fallback targeting links from live snapshot targetAgentId (declaring / closing in to clash)
+    for (const a of this.agents.values()) {
+      if (a.retreated || !a.inCombat || !a.targetAgentId) continue;
+      const b = this.agents.get(a.targetAgentId);
+      if (!b || b.retreated) continue;
+      const symKey = [a.id, b.id].sort().join('<->');
+      const dirKey = `${a.id}->${b.id}`;
+      if (seenPairs.has(symKey) || seenPairs.has(dirKey)) continue;
+      const mutual = b.inCombat && b.targetAgentId === a.id;
+      seenPairs.add(mutual ? symKey : dirKey);
+      links.push({ a, b, isClash: mutual });
+    }
+
+    if (links.length === 0) return;
+
+    const focusHover = this.focus.hoveredAgentId;
+    const hasFocus = Boolean(focusHover);
+
+    for (const lnk of links) {
+      const { a, b, isClash } = lnk;
+      const posA = [a.pos[0], a.pos[1] + 1.18, a.pos[2]];
+      const posB = [b.pos[0], b.pos[1] + 1.18, b.pos[2]];
+      const pA = projectWorldPoint(posA, vp, view, width, height);
+      const pB = projectWorldPoint(posB, vp, view, width, height);
+      if (!pA.visible || !pB.visible) continue;
+      if (
+        (pA.sx < -160 && pB.sx < -160) || (pA.sx > width + 160 && pB.sx > width + 160) ||
+        (pA.sy < -160 && pB.sy < -160) || (pA.sy > height + 160 && pB.sy > height + 160)
+      ) {
+        continue;
+      }
+
+      const distPx = Math.hypot(pB.sx - pA.sx, pB.sy - pA.sy);
+      if (distPx < 6) continue;
+
+      const involvesFocus = focusHover && (a.id === focusHover || b.id === focusHover);
+      const involvesSelected = this.focus.selectedAgentIds.has(a.id) || this.focus.selectedAgentIds.has(b.id);
+      const aIsMine = this._isMyFaction(a);
+      const bIsMine = this._isMyFaction(b);
+
+      const midX = (pA.sx + pB.sx) * 0.5;
+      const liftPx = Math.max(26, Math.min(118, distPx * 0.27 + (isClash ? 12 : 6)));
+      const ctrlX = midX;
+      const ctrlY = Math.min(pA.sy, pB.sy) - liftPx;
+
+      let mainCol = '#ffcb47';
+      let glowCol = 'rgba(255, 203, 71, 0.34)';
+      if (!isClash) {
+        if (aIsMine) {
+          mainCol = '#38bdf8';
+          glowCol = 'rgba(56, 189, 248, 0.32)';
+        } else if (bIsMine) {
+          mainCol = '#fb7185';
+          glowCol = 'rgba(251, 113, 133, 0.34)';
+        } else {
+          mainCol = '#f59e0b';
+          glowCol = 'rgba(245, 158, 11, 0.28)';
+        }
+      }
+
+      const alpha = hasFocus
+        ? (involvesFocus ? 1.0 : 0.24)
+        : (involvesSelected ? 0.96 : (isClash ? 0.88 : 0.78));
+      const strokeW = (involvesFocus ? 3.2 : (isClash ? 2.4 : 2.0));
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.lineCap = 'round';
+
+      // Soft luminous outer stroke
+      ctx.beginPath();
+      ctx.moveTo(pA.sx, pA.sy);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, pB.sx, pB.sy);
+      ctx.strokeStyle = glowCol;
+      ctx.lineWidth = strokeW + 4.5;
+      ctx.stroke();
+
+      // Core arc stroke
+      ctx.beginPath();
+      ctx.moveTo(pA.sx, pA.sy);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, pB.sx, pB.sy);
+      ctx.strokeStyle = mainCol;
+      ctx.lineWidth = strokeW;
+      if (!isClash) {
+        ctx.setLineDash([8, 5]);
+        ctx.lineDashOffset = -(this._elapsed * 38);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Midpoint quadratic point (t = 0.5)
+      const apexX = 0.25 * pA.sx + 0.5 * ctrlX + 0.25 * pB.sx;
+      const apexY = 0.25 * pA.sy + 0.5 * ctrlY + 0.25 * pB.sy;
+
+      if (isClash) {
+        // Clash diamond badge at apex
+        const r = involvesFocus ? 9.5 : 7.5;
+        ctx.save();
+        ctx.translate(apexX, apexY);
+        ctx.beginPath();
+        ctx.moveTo(0, -r);
+        ctx.lineTo(r, 0);
+        ctx.lineTo(0, r);
+        ctx.lineTo(-r, 0);
+        ctx.closePath();
+        ctx.fillStyle = '#12151B';
+        ctx.fill();
+        ctx.strokeStyle = mainCol;
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        // Crossed clash vector blades inside diamond
+        const cr = r * 0.48;
+        ctx.beginPath();
+        ctx.moveTo(-cr, -cr); ctx.lineTo(cr, cr);
+        ctx.moveTo(cr, -cr); ctx.lineTo(-cr, cr);
+        ctx.strokeStyle = '#fff7d6';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        // Crisp directional arrowhead landing on defender
+        const tanX = pB.sx - ctrlX;
+        const tanY = pB.sy - ctrlY;
+        const ang = Math.atan2(tanY, tanX);
+        const headLen = involvesFocus ? 11 : 9;
+        ctx.save();
+        ctx.translate(pB.sx, pB.sy);
+        ctx.rotate(ang);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(-headLen, -headLen * 0.48);
+        ctx.lineTo(-headLen * 0.72, 0);
+        ctx.lineTo(-headLen, headLen * 0.48);
+        ctx.closePath();
+        ctx.fillStyle = mainCol;
+        ctx.fill();
+        ctx.strokeStyle = '#12151B';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Focused callout pill at apex when player hovers either combatant or their HUD card!
+      if (involvesFocus) {
+        const lbl = isClash ? `拼点 · ${a.name} × ${b.name}` : `${a.name} → ${b.name}`;
+        ctx.font = '800 10.5px "PingFang SC", "Microsoft YaHei", sans-serif';
+        const tw = ctx.measureText(lbl).width;
+        const pw = tw + 16;
+        const ph = 18;
+        const py = apexY - (isClash ? 22 : 16);
+        this._drawChamferedBox(ctx, apexX - pw * 0.5, py - ph * 0.5, pw, ph, 4, 'rgba(18, 21, 27, 0.92)', mainCol, 1.3);
+        ctx.fillStyle = '#F5F2EB';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(lbl, apexX, py + 0.5);
+      }
+      ctx.restore();
+    }
+  }
+
+  /**
+   * 3D Building Capture & Facility Signposts: shows building name, owner stripe, capture floor (e.g. 中枢 4F),
+   * live capture progress bar, contested alert, and hover dispatch prompt during 行动 Step 2!
+   */
+  _drawBuildingTags(ctx, vp, view, width, height, projCtx) {
+    if (!Array.isArray(this.buildings) || this.buildings.length === 0) return;
+
+    const camFocus = Array.isArray(projCtx?.camFocus) ? projCtx.camFocus : null;
+    const camDist = Number(projCtx?.camDist) || 46;
+    const maxDist = camDist > 92 ? 96 : 138;
+    const isMoveTargetStep = this.focus.activeOpType === 'move' && this.focus.opStep === 2;
+    const isGuardTargetStep = this.focus.activeOpType === 'guard' && this.focus.opStep === 2;
+
+    const candidates = [];
+    for (const b of this.buildings) {
+      const isHovered = this.focus.hoveredBuildingId === b.id;
+      const isSelected = this.focus.selectedBuildingId === b.id;
+      const isCapturing = b.captureProgress > 0.2;
+      const isContested = b.presentFactions.length >= 2;
+      const priority = isHovered || isCapturing || isContested || isSelected;
+
+      const dist = camFocus ? Math.hypot(b.x - camFocus[0], b.z - camFocus[2]) : 0;
+      if (!priority && dist > maxDist) continue;
+
+      const roofY = getFloorY(b.floors) + 0.9;
+      const p = projectWorldPoint([b.x, roofY, b.z], vp, view, width, height);
+      if (!p.visible) continue;
+      if (p.sx < 28 || p.sx > width - 28 || p.sy < 54 || p.sy > height - 96) continue;
+      candidates.push({ b, p, dist, isHovered, isSelected, isCapturing, isContested, priority });
+    }
+
+    // Sort priority & closest first for clean screen-space decluttering, then draw back-to-front
+    candidates.sort((u, v) => {
+      if (u.priority !== v.priority) return u.priority ? -1 : 1;
+      return u.p.viewDepth - v.p.viewDepth;
+    });
+
+    const placed = [];
+    const visibleItems = [];
+    for (const item of candidates) {
+      const boxW = 136;
+      const boxH = item.isCapturing ? 42 : 28;
+      if (!item.isHovered && !item.isCapturing && !item.isContested) {
+        let collides = false;
+        for (const q of placed) {
+          if (Math.abs(item.p.sx - q.x) < (boxW + q.w) * 0.44 && Math.abs(item.p.sy - q.y) < (boxH + q.h) * 0.56) {
+            collides = true;
+            break;
+          }
+        }
+        if (collides) continue;
+      }
+      placed.push({ x: item.p.sx, y: item.p.sy, w: boxW, h: boxH });
+      visibleItems.push(item);
+    }
+
+    // Draw far-to-near so closer/hovered signposts sit cleanly on top
+    visibleItems.sort((u, v) => {
+      if (u.isHovered !== v.isHovered) return u.isHovered ? 1 : -1;
+      return v.p.viewDepth - u.p.viewDepth;
+    });
+
+    for (const item of visibleItems) {
+      const { b, p, isHovered, isSelected, isCapturing, isContested } = item;
+      const ownerPal = b.ownerFactionId ? (FACTION_TAG_COLORS[b.ownerFactionId] || FACTION_TAG_COLORS.f1) : null;
+      const stripeCol = ownerPal ? ownerPal.main : '#8C867A';
+      const isMine = b.ownerFactionId && b.ownerFactionId === this.myFactionId;
+      const facTag = b.facilityKind && FACILITY_TAG_LABELS[b.facilityKind] ? FACILITY_TAG_LABELS[b.facilityKind] : null;
+
+      let statusText = '据点';
+      let statusBg = '#3B4252';
+      let statusFg = '#E5E7EB';
+      if (b.capturable) {
+        if (isContested) {
+          statusText = '争夺中';
+          statusBg = '#F0A202';
+          statusFg = '#12151B';
+        } else if (isMine) {
+          statusText = facTag ? `${facTag}·已占` : '已占领';
+          statusBg = '#00A372';
+          statusFg = '#FFFFFF';
+        } else {
+          const floorLbl = `${b.controlFloorIndex + 1}F占领`;
+          statusText = facTag ? `${facTag}·${floorLbl}` : `中枢 ${floorLbl}`;
+          statusBg = b.ownerFactionId ? stripeCol : '#1463F3';
+          statusFg = '#FFFFFF';
+        }
+      } else if (facTag) {
+        statusText = facTag;
+      }
+
+      ctx.save();
+      ctx.font = '800 11px "PingFang SC", "Microsoft YaHei", sans-serif';
+      const nameW = ctx.measureText(b.name).width;
+      ctx.font = '800 9.5px "PingFang SC", "Microsoft YaHei", sans-serif';
+      const badgeW = ctx.measureText(statusText).width + 10;
+
+      const cardW = Math.max(106, Math.ceil(12 + nameW + 8 + badgeW + 6));
+      const cardH = isCapturing ? 34 : 22;
+      const cx = Math.round(p.sx);
+      const cardY = Math.round(p.sy - cardH - 12);
+      const cardX = Math.round(cx - cardW * 0.5);
+
+      // Subtle vertical stem anchoring plate to building roof
+      ctx.strokeStyle = isHovered ? '#38bdf8' : 'rgba(245, 242, 235, 0.55)';
+      ctx.lineWidth = isHovered ? 1.8 : 1.1;
+      ctx.beginPath();
+      ctx.moveTo(cx, cardY + cardH);
+      ctx.lineTo(cx, p.sy);
+      ctx.stroke();
+      ctx.fillStyle = isHovered ? '#38bdf8' : stripeCol;
+      ctx.beginPath();
+      ctx.arc(cx, p.sy, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Main Constructivist plate
+      const borderCol = isHovered ? '#38bdf8' : (isContested ? '#F0A202' : (isSelected ? '#ffcb47' : '#12151B'));
+      this._drawChamferedBox(
+        ctx, cardX, cardY, cardW, cardH, 5,
+        isHovered ? 'rgba(18, 25, 38, 0.95)' : 'rgba(18, 21, 27, 0.86)',
+        borderCol,
+        isHovered || isContested ? 1.8 : 1.2,
+      );
+      // Left faction color stripe
+      ctx.fillStyle = stripeCol;
+      ctx.fillRect(cardX + 1.5, cardY + 1.5, 3.5, cardH - 4);
+
+      // Building name
+      ctx.font = '800 11px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = '#F5F2EB';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(b.name, cardX + 9, cardY + 11.5);
+
+      // Right capture/facility badge
+      const bx = cardX + cardW - badgeW - 5;
+      const by = cardY + 3.5;
+      ctx.fillStyle = statusBg;
+      ctx.fillRect(bx, by, badgeW, 15);
+      ctx.font = '800 9.5px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = statusFg;
+      ctx.textAlign = 'center';
+      ctx.fillText(statusText, bx + badgeW * 0.5, by + 8);
+
+      // Live capture progress bar inside plate
+      if (isCapturing) {
+        const capPal = FACTION_TAG_COLORS[b.capturingFactionId] || FACTION_TAG_COLORS.f1;
+        const barX = cardX + 9;
+        const barY = cardY + 23;
+        const barW = cardW - 52;
+        const pct = Math.max(0, Math.min(1, b.captureProgress / 100));
+        ctx.fillStyle = 'rgba(255,255,255,0.16)';
+        ctx.fillRect(barX, barY, barW, 5);
+        ctx.fillStyle = capPal.main;
+        ctx.fillRect(barX, barY, Math.round(barW * pct), 5);
+        ctx.font = '800 9px "Segoe UI", monospace';
+        ctx.fillStyle = capPal.light;
+        ctx.textAlign = 'right';
+        ctx.fillText(`${Math.round(b.captureProgress)}%`, cardX + cardW - 6, barY + 2.5);
+      }
+
+      // Contextual Action Callout when hovering a building during 行动 Step 2 or 守御 placement!
+      if (isHovered && (isMoveTargetStep || isGuardTargetStep)) {
+        const actionMsg = b.capturable && !isMine
+          ? `点击派驻 · 直达 ${b.controlFloorIndex + 1}F 自动占领`
+          : (isGuardTargetStep ? `点击进驻守御 · ${b.name}` : `点击进驻 · ${b.name}`);
+        ctx.font = '800 10.5px "PingFang SC", "Microsoft YaHei", sans-serif';
+        const aw = ctx.measureText(actionMsg).width + 18;
+        const ah = 20;
+        const ax = Math.round(cx - aw * 0.5);
+        const ay = cardY - ah - 5;
+        const actCol = isGuardTargetStep ? '#00A372' : '#1463F3';
+        this._drawChamferedBox(ctx, ax, ay, aw, ah, 4, actCol, '#F5F2EB', 1.2);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(actionMsg, cx, ay + ah * 0.5 + 0.5);
+      }
+      ctx.restore();
+    }
+  }
+
+  /**
+   * 3D Agent Identity Nameplates: displays matching pure-vector Emblem + Squad # + Name + Tactical State
+   * cleanly above each on-field agent who is not currently carrying a floating Limbus dice module.
+   */
+  _drawAgentIdentityTags(ctx, vp, view, width, height, projCtx, activeModuleAgentIds) {
+    const camFocus = Array.isArray(projCtx?.camFocus) ? projCtx.camFocus : null;
+    const entries = [];
+
+    for (const agent of this.agents.values()) {
+      if (agent.retreated) continue;
+      if (activeModuleAgentIds && activeModuleAgentIds.has(agent.id)) continue;
+
+      const isMine = this._isMyFaction(agent);
+      const isHovered = this.focus.hoveredAgentId === agent.id;
+      const isSelected = this.focus.selectedAgentIds.has(agent.id);
+      const isTargetedByFocus = Boolean(
+        this.focus.hoveredAgentId && this.agents.get(this.focus.hoveredAgentId)?.targetAgentId === agent.id,
+      );
+
+      if (!isMine && !isHovered && !isSelected && !isTargetedByFocus && !agent.inCombat) {
+        const dist = camFocus ? Math.hypot(agent.pos[0] - camFocus[0], agent.pos[2] - camFocus[2]) : 0;
+        if (dist > 78) continue;
+      }
+
+      const headWp = typeof projCtx?.getAgentHeadWorldPos === 'function'
+        ? projCtx.getAgentHeadWorldPos(agent.id)
+        : null;
+      const worldAnchor = headWp
+        ? [headWp[0], headWp[1] + 0.16, headWp[2]]
+        : [agent.pos[0], agent.pos[1] + 2.08, agent.pos[2]];
+      const p = projectWorldPoint(worldAnchor, vp, view, width, height);
+      if (!p.visible) continue;
+      if (p.sx < -80 || p.sx > width + 80 || p.sy < 24 || p.sy > height - 24) continue;
+
+      entries.push({ agent, p, isMine, isHovered, isSelected, isTargetedByFocus });
+    }
+
+    // Draw far-to-near, with hovered/selected always on top
+    entries.sort((a, b) => {
+      const pa = (a.isHovered ? 2 : 0) + (a.isSelected ? 1 : 0);
+      const pb = (b.isHovered ? 2 : 0) + (b.isSelected ? 1 : 0);
+      if (pa !== pb) return pa - pb;
+      return b.p.viewDepth - a.p.viewDepth;
+    });
+
+    for (const e of entries) {
+      const { agent, p, isMine, isHovered, isSelected, isTargetedByFocus } = e;
+      const facPal = FACTION_TAG_COLORS[agent.factionId] || FACTION_TAG_COLORS.f1;
+      const sqIdx = isMine ? this._squadIdxByAgentId.get(agent.id) : null;
+      const emblemId = isMine ? this._emblemByAgentId.get(agent.id) : null;
+
+      let stateChip = '';
+      let stateCol = '#64748B';
+      if (agent.buildingId) {
+        const b = this.buildingsById.get(agent.buildingId);
+        if (b && b.capturable && b.ownerFactionId !== agent.factionId && agent.floorIndex === b.controlFloorIndex) {
+          stateChip = '占领中';
+          stateCol = '#00A372';
+        } else {
+          stateChip = `${agent.floorIndex + 1}F`;
+          stateCol = '#475569';
+        }
+      }
+      if (!stateChip) {
+        if (agent.disengaging) { stateChip = '撤离'; stateCol = '#F0A202'; }
+        else if (agent.inCombat) { stateChip = '交战'; stateCol = '#E63229'; }
+        else if (agent.guarding) { stateChip = '守御'; stateCol = '#00A372'; }
+        else if (agent.prepared) { stateChip = '战备'; stateCol = '#F0A202'; }
+      }
+
+      ctx.save();
+      const idxText = sqIdx ? `${String(sqIdx).padStart(2, '0')}` : '';
+      ctx.font = '800 9.5px "Segoe UI", monospace';
+      const idxW = idxText ? ctx.measureText(idxText).width + 4 : 0;
+      ctx.font = '800 10.5px "PingFang SC", "Microsoft YaHei", sans-serif';
+      const nameW = ctx.measureText(agent.name).width;
+      ctx.font = '800 8.8px "PingFang SC", "Microsoft YaHei", sans-serif';
+      const chipW = stateChip ? ctx.measureText(stateChip).width + 8 : 0;
+
+      const embSz = isMine ? 13 : 0;
+      const dotW = !isMine ? 8 : 0;
+      const padL = isMine ? 4 : 6;
+      const padR = 6;
+      const pillW = Math.ceil(padL + embSz + dotW + (embSz ? 4 : 2) + idxW + nameW + (chipW ? 5 + chipW : 0) + padR);
+      const pillH = 20;
+
+      const bounce = isHovered ? Math.sin(this._elapsed * 7.5) * 2.2 : 0;
+      const px = Math.round(p.sx - pillW * 0.5);
+      const py = Math.round(p.sy - pillH - 6 + bounce);
+
+      const bgFill = isHovered
+        ? 'rgba(14, 24, 42, 0.96)'
+        : (isMine ? 'rgba(18, 21, 27, 0.88)' : 'rgba(34, 14, 18, 0.82)');
+      const bdStroke = isHovered
+        ? '#ffcb47'
+        : (isSelected ? '#38bdf8' : (isTargetedByFocus ? '#fb7185' : facPal.main));
+      const bdW = isHovered || isSelected ? 1.8 : 1.1;
+
+      this._drawChamferedBox(ctx, px, py, pillW, pillH, 4, bgFill, bdStroke, bdW);
+
+      let cursorX = px + padL;
+      const midY = py + pillH * 0.5;
+
+      if (isMine && emblemId) {
+        this._drawAgentEmblemMini(ctx, emblemId, cursorX, py + 3.5, embSz, '#F5F2EB', isHovered ? '#F0A202' : facPal.main);
+        cursorX += embSz + 4;
+      } else {
+        ctx.fillStyle = facPal.main;
+        ctx.fillRect(cursorX, py + 5, 4, pillH - 10);
+        cursorX += dotW + 2;
+      }
+
+      if (idxText) {
+        ctx.font = '800 9.5px "Segoe UI", monospace';
+        ctx.fillStyle = isHovered ? '#ffcb47' : facPal.light;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(idxText, cursorX, midY + 0.5);
+        cursorX += idxW;
+      }
+
+      ctx.font = '800 10.5px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = isHovered ? '#FFFFFF' : (isMine ? '#F5F2EB' : '#FFDAD6');
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(agent.name, cursorX, midY + 0.5);
+      cursorX += nameW;
+
+      if (stateChip) {
+        cursorX += 5;
+        ctx.fillStyle = stateCol;
+        ctx.fillRect(cursorX, py + 3.5, chipW, 13);
+        ctx.font = '800 8.8px "PingFang SC", "Microsoft YaHei", sans-serif';
+        ctx.fillStyle = stateCol === '#F0A202' ? '#12151B' : '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.fillText(stateChip, cursorX + chipW * 0.5, midY + 0.5);
+      }
+
+      // Highlight chevron above hovered/selected/commanded agent
+      if (isHovered || isSelected) {
+        const chevY = py - 5;
+        ctx.fillStyle = isHovered ? '#ffcb47' : '#38bdf8';
+        ctx.beginPath();
+        ctx.moveTo(p.sx, chevY + 4);
+        ctx.lineTo(p.sx - 4.5, chevY - 2);
+        ctx.lineTo(p.sx + 4.5, chevY - 2);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Glowing Constructivist leader-wire linking a hovered Bottom-Right Combat Matrix tile
+   * or Left Roster card directly to that exact 3D agent on screen (or clamped edge arrow if off-screen).
+   */
+  _drawCardToAgentTether(ctx, vp, view, width, height, projCtx) {
+    const anchor = this.focus.hoveredCardAnchor;
+    if (!anchor || !anchor.agentId) return;
+    const agent = this.agents.get(anchor.agentId);
+    if (!agent || agent.retreated) return;
+
+    const torsoPos = [agent.pos[0], agent.pos[1] + 1.05, agent.pos[2]];
+    const proj = projectWorldPoint(torsoPos, vp, view, width, height);
+    const inView = proj.visible && proj.sx >= 16 && proj.sx <= width - 16 && proj.sy >= 16 && proj.sy <= height - 16;
+
+    const startX = Number(anchor.x) || width * 0.5;
+    const startY = Number(anchor.y) || height * 0.5;
+    const accent = anchor.source === 'combat' ? '#ffcb47' : '#38bdf8';
+    const glow = anchor.source === 'combat' ? 'rgba(255, 203, 71, 0.32)' : 'rgba(56, 189, 248, 0.30)';
+
+    ctx.save();
+    if (inView) {
+      const tx = proj.sx;
+      const ty = proj.sy;
+      const dx = tx - startX;
+      const dy = ty - startY;
+      const ctrlX = anchor.source === 'combat' ? startX + dx * 0.25 : startX + dx * 0.55;
+      const ctrlY = anchor.source === 'combat' ? Math.min(startY, ty) - 48 : startY + dy * 0.25;
+
+      // Outer glow wire
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, tx, ty);
+      ctx.strokeStyle = glow;
+      ctx.lineWidth = 6;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+
+      // Animated dashed crisp leader wire
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, tx, ty);
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2.0;
+      ctx.setLineDash([7, 5]);
+      ctx.lineDashOffset = -(this._elapsed * 46);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Origin anchor node on HUD card edge
+      ctx.fillStyle = '#12151B';
+      ctx.beginPath();
+      ctx.arc(startX, startY, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Crisp 4-corner Constructivist target bracket around the 3D character
+      const br = 22 + Math.sin(this._elapsed * 6) * 2.5;
+      const arm = 7;
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2.2;
+      const corners = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
+      for (const [sx, sy] of corners) {
+        ctx.beginPath();
+        ctx.moveTo(tx + sx * br, ty + sy * (br - arm));
+        ctx.lineTo(tx + sx * br, ty + sy * br);
+        ctx.lineTo(tx + sx * (br - arm), ty + sy * br);
+        ctx.stroke();
+      }
+
+      // Secondary crimson target crosshair on this agent's current enemy target!
+      if (agent.targetAgentId) {
+        const foe = this.agents.get(agent.targetAgentId);
+        if (foe && !foe.retreated) {
+          const fp = projectWorldPoint([foe.pos[0], foe.pos[1] + 1.05, foe.pos[2]], vp, view, width, height);
+          if (fp.visible && fp.sx >= 12 && fp.sx <= width - 12 && fp.sy >= 12 && fp.sy <= height - 12) {
+            ctx.strokeStyle = '#fb7185';
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.arc(fp.sx, fp.sy, 17, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(fp.sx - 23, fp.sy); ctx.lineTo(fp.sx - 12, fp.sy);
+            ctx.moveTo(fp.sx + 12, fp.sy); ctx.lineTo(fp.sx + 23, fp.sy);
+            ctx.moveTo(fp.sx, fp.sy - 23); ctx.lineTo(fp.sx, fp.sy - 12);
+            ctx.moveTo(fp.sx, fp.sy + 12); ctx.lineTo(fp.sx, fp.sy + 23);
+            ctx.stroke();
+          }
+        }
+      }
+    } else {
+      // Agent is off-screen: draw clamped viewport-edge indicator pointing straight toward them!
+      const cx = width * 0.5;
+      const cy = height * 0.5;
+      let dirX = proj.sx - cx;
+      let dirY = proj.sy - cy;
+      if (!proj.visible) {
+        dirX = -dirX;
+        dirY = -dirY;
+      }
+      const len = Math.hypot(dirX, dirY) || 1;
+      dirX /= len;
+      dirY /= len;
+
+      const padX = 110;
+      const padY = 82;
+      const halfW = Math.max(40, width * 0.5 - padX);
+      const halfH = Math.max(40, height * 0.5 - padY);
+      const scale = Math.min(
+        Math.abs(dirX) > 0.001 ? halfW / Math.abs(dirX) : Infinity,
+        Math.abs(dirY) > 0.001 ? halfH / Math.abs(dirY) : Infinity,
+      );
+      const ex = cx + dirX * scale;
+      const ey = cy + dirY * scale;
+
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.lineTo(ex, ey);
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([6, 6]);
+      ctx.lineDashOffset = -(this._elapsed * 40);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const camFocus = Array.isArray(projCtx?.camFocus) ? projCtx.camFocus : [0, 0, 0];
+      const distM = Math.round(Math.hypot(agent.pos[0] - camFocus[0], agent.pos[2] - camFocus[2]));
+      const lbl = `${agent.name} · ${distM}m · 点击跳转`;
+      ctx.font = '800 10.5px "PingFang SC", "Microsoft YaHei", sans-serif';
+      const tw = ctx.measureText(lbl).width + 20;
+      const th = 22;
+      this._drawChamferedBox(ctx, ex - tw * 0.5, ey - th * 0.5, tw, th, 5, 'rgba(18, 21, 27, 0.94)', accent, 1.8);
+      ctx.fillStyle = '#F5F2EB';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(lbl, ex, ey + 0.5);
+    }
+    ctx.restore();
   }
 
   dispose() {

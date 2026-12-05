@@ -91,7 +91,8 @@
     let ruleSeq = 4;
     let rafId = 0;
     let stageDragPointerId = null;
-    let lastNotifiedHoverAgentId = null;
+    let lastNotifiedHoverSig = '';
+    let externalHoveredAgentId = null;
     const prevAgentsVisual = new Map();
 
     function showToast(text, kind) {
@@ -618,20 +619,41 @@
       state.hoveredHitId = hit ? hit.id : null;
 
       let hovCombatId = null;
+      let hovAnchor = null;
       for (let i = 0; i < currentLayout.combatSlots.length; i += 1) {
         const s = currentLayout.combatSlots[i];
         if (!s.agent) continue;
         const tr = s.rect;
         if (pt.x >= tr.x && pt.x <= tr.x + tr.w && pt.y >= tr.y && pt.y <= tr.y + tr.h) {
           hovCombatId = s.agent.id;
+          hovAnchor = { agentId: s.agent.id, x: tr.x + tr.w * 0.5, y: tr.y, source: 'combat' };
           break;
         }
       }
       state.hoveredCombatAgentId = hovCombatId;
-      const hovAgentId = hovCombatId || (hit && hit.kind === 'roster' ? hit.agentId : null);
-      if (hovAgentId !== lastNotifiedHoverAgentId) {
-        lastNotifiedHoverAgentId = hovAgentId;
-        if (typeof opts.onHoverAgent === 'function') opts.onHoverAgent(hovAgentId);
+      let hovAgentId = hovCombatId;
+      if (!hovAgentId && hit && hit.kind === 'roster') {
+        hovAgentId = hit.agentId;
+        for (let i = 0; i < currentLayout.rosterSlots.length; i += 1) {
+          const rs = currentLayout.rosterSlots[i];
+          if (rs.agent && rs.agent.id === hit.agentId) {
+            hovAnchor = {
+              agentId: hit.agentId,
+              x: rs.rect.x + rs.rect.w,
+              y: rs.rect.y + rs.rect.h * 0.5,
+              source: 'roster',
+            };
+            break;
+          }
+        }
+      }
+      state.hoveredAgentId = hovAgentId || externalHoveredAgentId || null;
+      const sig = hovAgentId
+        ? `${hovAgentId}|${hovAnchor ? `${hovAnchor.source}:${Math.round(hovAnchor.x)}:${Math.round(hovAnchor.y)}` : ''}`
+        : '';
+      if (sig !== lastNotifiedHoverSig) {
+        lastNotifiedHoverSig = sig;
+        if (typeof opts.onHoverAgent === 'function') opts.onHoverAgent(hovAgentId, hovAnchor);
       }
       return hit;
     }
@@ -942,8 +964,16 @@
       // Sync Friendly Agents into 2x10 Roster & 5x3 Combat Matrix
       const focusFactionId = state.myFactionId || (myServerFac && myServerFac.id) || 'f1';
       const rawAgents = Array.isArray(snapshot.agents) ? snapshot.agents : [];
+      const rawAgentNameById = new Map();
+      for (let i = 0; i < rawAgents.length; i += 1) {
+        if (rawAgents[i] && rawAgents[i].id != null) {
+          rawAgentNameById.set(rawAgents[i].id, rawAgents[i].name || String(rawAgents[i].id));
+        }
+      }
       const myAgents = rawAgents.filter((a) => (a.factionId || a.team) === focusFactionId);
-      state.agents = myAgents.map((sa) => {
+      const usedEmblems = new Set();
+      let nextExtraEmblem = 6;
+      state.agents = myAgents.map((sa, idx) => {
         const prev = prevAgentsVisual.get(sa.id);
         const onField = Boolean(sa.alive && !sa.retreated);
         const redeployRemain = (sa.redeployRemainingMs || 0) / 1000;
@@ -953,6 +983,16 @@
         else if (sa.inCombat) status = 'combat';
         else if (sa.guarding) status = 'guard';
         else if (sa.prepared) status = 'prepared';
+
+        let emblemId = ARCHETYPE_EMBLEM[sa.archetypeId] || 1;
+        if (!usedEmblems.has(emblemId)) {
+          usedEmblems.add(emblemId);
+        } else {
+          while (usedEmblems.has(nextExtraEmblem) && nextExtraEmblem <= 20) nextExtraEmblem += 1;
+          emblemId = nextExtraEmblem <= 20 ? nextExtraEmblem : ((idx % 20) + 1);
+          usedEmblems.add(emblemId);
+          nextExtraEmblem += 1;
+        }
 
         const statuses = [];
         if (sa.statuses) {
@@ -979,7 +1019,8 @@
 
         const mapped = {
           id: sa.id,
-          emblem: ARCHETYPE_EMBLEM[sa.archetypeId] || 1,
+          emblem: emblemId,
+          squadIndex: idx + 1,
           name: sa.name,
           weapon: sa.weaponName || '武器',
           onField,
@@ -987,6 +1028,8 @@
           worldX: sa.x,
           worldZ: sa.z,
           zoneId: sa.zoneId || null,
+          targetAgentId: sa.targetAgentId || null,
+          targetAgentName: sa.targetAgentId ? (rawAgentNameById.get(sa.targetAgentId) || null) : null,
           level: sa.level || 12,
           hp: Math.max(0, sa.hp || 0),
           maxHp: Math.max(1, sa.maxHp || 100),
@@ -1076,6 +1119,12 @@
       syncFromServer,
       showToast,
       setSelectedAgent: (id) => { state.selectedAgentId = id; },
+      setExternalHoveredAgent: (id) => {
+        externalHoveredAgentId = id || null;
+        if (!state.hoveredCombatAgentId && !(state.hoveredHitId && state.hoveredHitId.startsWith('roster:'))) {
+          state.hoveredAgentId = externalHoveredAgentId;
+        }
+      },
       setViewpointIndex: (idx) => { state.viewpointIndex = idx; },
       setOpFlowState: (opId, step, radiusMeters, selectedIds) => {
         state.activeOperation = opId || null;

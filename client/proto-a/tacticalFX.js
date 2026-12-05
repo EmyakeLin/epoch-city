@@ -385,7 +385,8 @@ export function optimizeCityForRealtime(city, renderer = null) {
       });
     }
 
-    // Tag & batch interior rooms per floor, disable shadow casting inside rooms
+    // Tag & batch interior rooms + slabs per floor (castShadow = false) AND include in closedShell so
+    // looking through transparent glass windows shows EVERY floor slab, room, furniture & fixture!
     for (let f = 0; f < (b.floorGroups || []).length; f++) {
       const fg = b.floorGroups[f];
       fg.userData.baseY = fg.position.y;
@@ -413,10 +414,21 @@ export function optimizeCityForRealtime(city, renderer = null) {
             userData: { buildingId: b.id, floorIndex: f },
           });
         }
+        ch.traverse((o) => {
+          if (!o.isMesh) return;
+          // Exclude animated control pillars & owner-colorable meshes from static closedShell; keep them live!
+          if (protectedMats.has(o.material) || animatedSet.has(o)) return;
+          let cur = o;
+          while (cur && cur !== ch) {
+            if (animatedSet.has(cur)) return;
+            cur = cur.parent;
+          }
+          closedShellSourceMeshes.push(o);
+        });
       }
     }
 
-    // Stairwells & elevators are interior cores (cull when building is closed!)
+    // Stairwells & static elevator shafts: batch and include in closedShell so stairs & shafts are visible through glass!
     for (const sw of b.stairwells || []) {
       if (sw.group) {
         sw.group.traverse((o) => {
@@ -426,22 +438,38 @@ export function optimizeCityForRealtime(city, renderer = null) {
           }
         });
         batchStaticGroupByMaterial(sw.group, animatedSet, { userData: { buildingId: b.id } });
+        sw.group.traverse((o) => {
+          if (o.isMesh) closedShellSourceMeshes.push(o);
+        });
         interiorNodes.push({ node: sw.group, floorIndex: -1 });
       }
     }
+    const liveElevatorCabs = [];
     for (const el of b.elevators || []) {
       if (el.group) {
+        const cabSet = new Set(el.cab ? [el.cab] : []);
         el.group.traverse((o) => {
           if (o.isMesh) {
             o.castShadow = false;
             o.receiveShadow = false;
           }
         });
+        batchStaticGroupByMaterial(el.group, cabSet, { userData: { buildingId: b.id } });
+        el.group.traverse((o) => {
+          if (!o.isMesh) return;
+          let cur = o;
+          while (cur && cur !== el.group) {
+            if (cur === el.cab) return;
+            cur = cur.parent;
+          }
+          closedShellSourceMeshes.push(o);
+        });
         interiorNodes.push({ node: el.group, floorIndex: -1 });
+        if (el.cab) liveElevatorCabs.push(el.cab);
       }
     }
 
-    // Build ultra-lean merged closed-building exterior shell (~4-6 draw calls total for an entire 10F tower!)
+    // Build merged closed-building shell (exterior facade + ALL interior floors, rooms, stairs & shafts!)
     const closedShell = buildMergedShellFromMeshes(closedShellSourceMeshes, b.group, `closed_shell_${b.id}`, {
       buildingId: b.id,
     });
@@ -479,7 +507,7 @@ export function optimizeCityForRealtime(city, renderer = null) {
       return res;
     };
 
-    // Start closed -> render ONLY ultra-lean closedShell + dynamic roof beacons!
+    // Start closed -> render full exterior + full interior merged closedShell + dynamic roof beacons!
     applyClosedShellState(false);
 
     // Skip expensive elevator & interior pillar updates on closed buildings!

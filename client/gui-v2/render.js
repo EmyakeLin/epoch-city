@@ -662,7 +662,9 @@
       return;
     }
 
-    const isHovered = state.hoveredHitId === `roster:${ag.id}`;
+    const isDirectHover = state.hoveredHitId === `roster:${ag.id}`;
+    const isLinkedHover = !isDirectHover && state.hoveredAgentId === ag.id;
+    const isHovered = isDirectHover || isLinkedHover;
     const isSelected = state.selectedAgentId === ag.id;
     const isDeployingThis = state.activeOperation === 'deploy' && state.deployingAgentId === ag.id;
     const isMoveSelected = Boolean(state.activeOperation) && state.activeOperation !== 'deploy' && state.selectedOutOfCombatIds.indexOf(ag.id) >= 0;
@@ -671,8 +673,8 @@
     const pulse = deployReady ? (0.55 + 0.45 * Math.sin((state.animClock || 0) * 5.2)) : 0;
 
     let stripeCol = COLOR.factionBlue;
-    let fillCol = isHovered ? COLOR.paperHover : COLOR.paperLight;
-    let strokeCol = isSelected || isMoveSelected ? COLOR.factionBlue : COLOR.inkDark;
+    let fillCol = isLinkedHover ? '#FFF6DB' : (isHovered ? COLOR.paperHover : COLOR.paperLight);
+    let strokeCol = isLinkedHover ? COLOR.factionAmber : (isSelected || isMoveSelected ? COLOR.factionBlue : COLOR.inkDark);
     if (isDeployingThis) {
       stripeCol = COLOR.factionJade;
       fillCol = '#E4F7F0';
@@ -692,7 +694,7 @@
     ctx.globalAlpha = offField && !deployReady ? 0.78 : 1.0;
     P.drawPlate(ctx, {
       x: 0, y: 0, w: 212, h: 50, cut: 5, mode: 'tr',
-      fill: fillCol, stroke: strokeCol, lineWidth: isSelected || isMoveSelected || isDeployingThis ? 2.2 : (deployReady ? 1.4 + pulse * 0.8 : 1.2), dashed: offField && !deployReady,
+      fill: fillCol, stroke: strokeCol, lineWidth: isLinkedHover || isSelected || isMoveSelected || isDeployingThis ? 2.2 : (deployReady ? 1.4 + pulse * 0.8 : 1.2), dashed: offField && !deployReady,
     });
     ctx.fillStyle = stripeCol;
     ctx.fillRect(1, 1, 3, 48);
@@ -872,18 +874,21 @@
       return;
     }
 
-    const isHovered = state.hoveredCombatAgentId === ag.id;
+    const isHovered = state.hoveredCombatAgentId === ag.id || state.hoveredAgentId === ag.id;
+    const isSelected = state.selectedAgentId === ag.id;
     const isCritical = ag.staggered || (ag.hp / ag.maxHp) < 0.35;
     const hasFinisher = !ag.staggered && ag.deck && (ag.deck.slotQ.tier === 'finisher' || ag.deck.slotE.tier === 'finisher');
 
-    const tileFill = isHovered ? COLOR.paperHover : (isCritical ? '#FBE9E8' : COLOR.paperLight);
-    const tileStroke = isHovered ? COLOR.factionBlue : (isCritical ? COLOR.factionRed : COLOR.inkDark);
+    const tileFill = isHovered ? '#FFF8E3' : (isCritical ? '#FBE9E8' : COLOR.paperLight);
+    const tileStroke = isHovered ? COLOR.factionBlue : (isSelected ? COLOR.factionAmber : (isCritical ? COLOR.factionRed : COLOR.inkDark));
     P.drawPlate(ctx, {
       x: 0, y: 0, w: 84, h: 56, cut: 5, mode: 'tr',
-      fill: tileFill, stroke: tileStroke, lineWidth: isHovered ? 2 : 1.3,
+      fill: tileFill, stroke: tileStroke, lineWidth: isHovered || isSelected ? 2.2 : 1.3,
     });
     if (isHovered) {
-      ctx.fillStyle = COLOR.factionBlue; ctx.fillRect(0, 0, 26, 2.2);
+      ctx.fillStyle = COLOR.factionBlue; ctx.fillRect(0, 0, 34, 2.5);
+    } else if (isSelected) {
+      ctx.fillStyle = COLOR.factionAmber; ctx.fillRect(0, 0, 28, 2.5);
     } else if (isCritical) {
       ctx.fillStyle = COLOR.factionRed; ctx.fillRect(0, 53.5, 84, 2.5);
     } else if (hasFinisher) {
@@ -946,8 +951,48 @@
     ctx.restore();
   }
 
-  // =========================================================================
-  // LAYER 5: FAR BOTTOM-RIGHT RIGID PER-ZONE TACTICS MODULE (152 x 200 px)
+  // Floating Combat Inspector Strip positioned STRICTLY ABOVE layout.combatRect (preserves 0 text inside combatRect!)
+  function drawCombatHoverCallout(ctx, layout, state) {
+    if (state.activeOverlay || (state.matchState && state.matchState.status === 'victory')) return;
+    const focusId = state.hoveredCombatAgentId || state.hoveredAgentId;
+    if (!focusId) return;
+    const slot = layout.combatSlots.find((s) => s.agent && s.agent.id === focusId);
+    if (!slot || !slot.agent) return;
+
+    const ag = slot.agent;
+    const cr = layout.combatRect;
+    const bw = cr.w;
+    const bh = 28;
+    const bx = cr.x;
+    const by = cr.y - bh - 6;
+
+    ctx.save();
+    P.drawPlate(ctx, {
+      x: bx, y: by, w: bw, h: bh, cut: 7, mode: 'tr-bl',
+      fill: COLOR.inkDark, stroke: COLOR.factionAmber, lineWidth: 1.8,
+      shadowOffset: 2, shadowColor: 'rgba(18,21,27,0.34)',
+    });
+    ctx.fillStyle = COLOR.factionAmber;
+    ctx.fillRect(bx + 2, by + 2, 3, bh - 8);
+
+    // Matching 16x16 Agent Emblem
+    ctx.fillStyle = COLOR.inkCharcoal;
+    ctx.fillRect(bx + 9, by + 6, 16, 16);
+    drawAgentEmblem(ctx, ag.emblem, bx + 9, by + 6, 16, COLOR.paperLight, COLOR.factionAmber);
+
+    const sqStr = ag.squadIndex ? `#${ag.squadIndex} ` : '';
+    const whoStr = `${sqStr}${ag.name} · ${ag.weapon}`;
+    P.drawText(ctx, whoStr, bx + 30, by + bh * 0.5 + 0.5, 168, P.font(800, 11, 'sans'), COLOR.textOnDark, 'left', 'middle');
+
+    const skillSummary = ag.staggered
+      ? '[Q/E] 恢复平衡'
+      : `[Q] ${(ag.deck && ag.deck.slotQ && ag.deck.slotQ.name) || '特攻'}  [E] ${(ag.deck && ag.deck.slotE && ag.deck.slotE.name) || '战技'}`;
+    P.drawText(ctx, skillSummary, bx + 202, by + bh * 0.5 + 0.5, 152, P.font(700, 10, 'sans'), COLOR.factionAmber, 'left', 'middle');
+
+    const targetLabel = ag.targetAgentName ? `目标 ${ag.targetAgentName}` : '点击聚焦';
+    P.drawText(ctx, targetLabel, bx + bw - 10, by + bh * 0.5 + 0.5, 104, P.font(800, 10, 'sans'), ag.targetAgentName ? '#FB7185' : COLOR.textSubOnDark, 'right', 'middle');
+    ctx.restore();
+  }
   // =========================================================================
   function drawPerZoneTactics(ctx, layout, state) {
     const tr = layout.tacticRect;
@@ -1284,6 +1329,7 @@
     drawRosterPanel(ctx, layout, state);
     drawOperationsDeck(ctx, layout, state);
     drawCombatMatrix(ctx, layout, state);
+    drawCombatHoverCallout(ctx, layout, state);
     drawPerZoneTactics(ctx, layout, state);
     drawOperationOverlays(ctx, layout, state);
     drawModalOverlay(ctx, layout, state);

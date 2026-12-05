@@ -247,6 +247,7 @@
       zones: ENGAGEMENT_ZONES.map((z) => Object.assign({}, z)),
       activeZoneIndex: 0,
       zoneWindowStart: 0,
+      hoveredAgentId: null,
       hoveredCombatAgentId: null,
       hoveredCombatSlot: null,
 

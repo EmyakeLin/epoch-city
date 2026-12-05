@@ -921,4 +921,38 @@ test('核心法则：手动选点部署（零自动复活）、撤离实地脱�
   }
   assert.equal(disengagedOnField, true, 'Agent under disengage tactic must physically pull back on-field until inCombat clears');
   assert.equal(disSim.getSnapshot().drops.length, 0, 'Disengage tactic must NOT drop Pure Energy / Ammo onto the ground');
+
+  // 4. 智能占楼寻路：点击未剖切的中立/敌方楼栋（未传 floorIndex）自动引导至 ROOM_CONTROL 所在楼层并完成占领
+  const capSim = createWorldSim({ roomId: 'smart_capture_check', seed: 303, mode: 'city' });
+  capSim.setFactionAi('f1', false);
+  capSim.setFactionAi('f2', false);
+  const capSnap0 = capSim.getSnapshot();
+  const spire0 = capSnap0.buildings.find((b) => b.id === 'b_central_spire');
+  assert.equal(spire0.controlFloorIndex, 3, 'Central Spire control room must be on 4F (index 3)');
+  assert.equal(spire0.ownerFactionId, null);
+
+  const capF1 = capSnap0.agents.filter((a) => a.factionId === 'f1').slice(0, 2).map((a) => a.id);
+  const moveClosed = capSim.castOperation('f1', {
+    cardType: 'move',
+    agentIds: capF1,
+    target: { buildingId: 'b_central_spire' },
+  });
+  assert.equal(moveClosed.ok, true);
+
+  let capturedSpire = false;
+  let reachedControlFloor = false;
+  for (let i = 0; i < 600; i++) {
+    capSim.step(100);
+    const s = capSim.getSnapshot();
+    const sp = s.buildings.find((b) => b.id === 'b_central_spire');
+    if (s.agents.some((a) => capF1.includes(a.id) && a.buildingId === 'b_central_spire' && a.floorIndex === 3)) {
+      reachedControlFloor = true;
+    }
+    if (sp.ownerFactionId === 'f1') {
+      capturedSpire = true;
+      break;
+    }
+  }
+  assert.equal(reachedControlFloor, true, 'Clicking a closed building without floorIndex must auto-route to its ROOM_CONTROL floor');
+  assert.equal(capturedSpire, true, 'Agents auto-routed to closed building control room must capture it cleanly');
 });

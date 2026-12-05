@@ -3366,24 +3366,35 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
       }
     }
 
-    const buildings = [...buildingState.values()].map((b) => ({
-      id: b.id,
-      name: b.name,
-      zone: b.zone,
-      ownerFactionId: b.ownerFactionId,
-      capturable: b.capturable,
-      captureProgress: Math.round(b.captureProgress * 10) / 10,
-      capturingFactionId: b.capturingFactionId,
-      floors: b.floors,
-      x: b.x,
-      z: b.z,
-      width: b.width,
-      depth: b.depth,
-      facilities: b.facilities,
-      facilityKind: b.facilityKind,
-      presentFactions: [...(presentFactionsByBuilding.get(b.id) || [])],
-      scoreRate: b.scoreRate,
-    }));
+    const buildings = [...buildingState.values()].map((b) => {
+      let controlFloorIndex = 0;
+      const fSpecs = b.floorSpecs || [];
+      for (let fi = 0; fi < fSpecs.length; fi++) {
+        if ((fSpecs[fi].rooms || []).includes(MODULE_TYPES.ROOM_CONTROL)) {
+          controlFloorIndex = fi;
+          break;
+        }
+      }
+      return {
+        id: b.id,
+        name: b.name,
+        zone: b.zone,
+        ownerFactionId: b.ownerFactionId,
+        capturable: b.capturable,
+        captureProgress: Math.round(b.captureProgress * 10) / 10,
+        capturingFactionId: b.capturingFactionId,
+        controlFloorIndex,
+        floors: b.floors,
+        x: b.x,
+        z: b.z,
+        width: b.width,
+        depth: b.depth,
+        facilities: b.facilities,
+        facilityKind: b.facilityKind,
+        presentFactions: [...(presentFactionsByBuilding.get(b.id) || [])],
+        scoreRate: b.scoreRate,
+      };
+    });
 
     const drops = raw.drops
       .filter((d) => !d.collected)
@@ -3734,24 +3745,43 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
       .filter((a) => a.team === factionId && !a.retreated && a.hp > 0)
       .map((a) => a.id);
 
+    function findControlFloorAndRoom(b) {
+      for (let fi = 0; fi < (b.floors || []).length; fi++) {
+        const rooms = b.floors[fi].rooms || [];
+        const ri = rooms.indexOf(MODULE_TYPES.ROOM_CONTROL);
+        if (ri !== -1) return { floorIdx: fi, roomIdx: ri };
+      }
+      return { floorIdx: 0, roomIdx: 0 };
+    }
+
     function resolveDest(tgt) {
       if (tgt?.buildingId && BUILDING_BY_ID.has(tgt.buildingId)) {
         const b = BUILDING_BY_ID.get(tgt.buildingId);
-        const floorIdx = clamp(Number(tgt.floorIndex ?? 0), 0, b.floors.length - 1);
-        const roomCount = b.floors[floorIdx]?.rooms?.length || 1;
+        const bState = buildingState.get(b.id);
+        const hasExplicitFloor = tgt.floorIndex !== undefined && tgt.floorIndex !== null && Number.isFinite(Number(tgt.floorIndex));
+        let floorIdx = 0;
         let roomIdx = 0;
-        if (tgt.roomIdx !== undefined && tgt.roomIdx !== null) {
-          roomIdx = clamp(Number(tgt.roomIdx), 0, roomCount - 1);
-        } else if (Number.isFinite(tgt.x) && Number.isFinite(tgt.z) && roomCount > 1) {
-          let bestD = Infinity;
-          for (let ri = 0; ri < roomCount; ri++) {
-            const c = getRoomWorldCenter(b, floorIdx, ri);
-            const d = Math.hypot(tgt.x - c.x, tgt.z - c.z);
-            if (d < bestD) {
-              bestD = d;
-              roomIdx = ri;
+        if (hasExplicitFloor) {
+          floorIdx = clamp(Number(tgt.floorIndex), 0, b.floors.length - 1);
+          const roomCount = b.floors[floorIdx]?.rooms?.length || 1;
+          if (tgt.roomIdx !== undefined && tgt.roomIdx !== null) {
+            roomIdx = clamp(Number(tgt.roomIdx), 0, roomCount - 1);
+          } else if (Number.isFinite(tgt.x) && Number.isFinite(tgt.z) && roomCount > 1) {
+            let bestD = Infinity;
+            for (let ri = 0; ri < roomCount; ri++) {
+              const c = getRoomWorldCenter(b, floorIdx, ri);
+              const d = Math.hypot(tgt.x - c.x, tgt.z - c.z);
+              if (d < bestD) {
+                bestD = d;
+                roomIdx = ri;
+              }
             }
           }
+        } else if (bState && bState.capturable && bState.ownerFactionId !== factionId) {
+          // Clicking a closed neutral/enemy capturable building automatically routes straight to its ROOM_CONTROL floor!
+          const ctrl = findControlFloorAndRoom(b);
+          floorIdx = ctrl.floorIdx;
+          roomIdx = ctrl.roomIdx;
         }
         const center = getRoomWorldCenter(b, floorIdx, roomIdx);
         return { x: center.x, z: center.z, floorIndex: floorIdx, buildingId: b.id };
@@ -3759,6 +3789,13 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
       if (Number.isFinite(tgt?.x) && Number.isFinite(tgt?.z)) {
         const buildingAt = findBuildingAt(tgt.x, tgt.z, 0);
         if (buildingAt) {
+          const bState = buildingState.get(buildingAt.id);
+          const hasExplicitFloor = tgt.floorIndex !== undefined && tgt.floorIndex !== null && Number.isFinite(Number(tgt.floorIndex));
+          if (!hasExplicitFloor && bState && bState.capturable && bState.ownerFactionId !== factionId) {
+            const ctrl = findControlFloorAndRoom(buildingAt);
+            const center = getRoomWorldCenter(buildingAt, ctrl.floorIdx, ctrl.roomIdx);
+            return { x: center.x, z: center.z, floorIndex: ctrl.floorIdx, buildingId: buildingAt.id };
+          }
           const floorIdx = clamp(Number(tgt.floorIndex ?? 0), 0, buildingAt.floors.length - 1);
           return { x: tgt.x, z: tgt.z, floorIndex: floorIdx, buildingId: buildingAt.id };
         }

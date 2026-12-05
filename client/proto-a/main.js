@@ -137,7 +137,25 @@ function bootstrap() {
   let leftDownPos = null;
   let rightDownPos = null;
   let lastHoverPickMs = 0;
+  let hoveredCardAnchor = null;
+  let hovered3DAgentId = null;
+  let hovered3DBuildingId = null;
+  let selectedFocusAgentId = null;
   const recentDropClaimAt = new Map();
+
+  function syncOverlayFocus() {
+    overlay.setFocusContext({
+      hoveredAgentId: hoveredCardAnchor?.agentId || hovered3DAgentId || null,
+      selectedAgentIds: activeOpType && activeOpType !== 'deploy'
+        ? selectedNonCombatIds
+        : (selectedFocusAgentId ? [selectedFocusAgentId] : []),
+      hoveredBuildingId: hovered3DBuildingId,
+      selectedBuildingId: gui?.state?.selectedBuildingId || null,
+      activeOpType,
+      opStep,
+      hoveredCardAnchor,
+    });
+  }
 
   function getMyNonCombatOnFieldAgents() {
     if (!myFactionId || !latestSnapshot || !Array.isArray(latestSnapshot.agents)) return [];
@@ -183,6 +201,7 @@ function bootstrap() {
     }
     world.setSelectedAgents(selectedNonCombatIds);
     gui.setOpFlowState(activeOpType, 1, moveRadiusMeters, selectedNonCombatIds);
+    syncOverlayFocus();
   }
 
   function updateDestinationPreviewFromCursor() {
@@ -219,6 +238,9 @@ function bootstrap() {
     world.setSelectedAgents([]);
     gui.setOpFlowState(null, 0, moveRadiusMeters, []);
     gui.setDeployMode(null);
+    hovered3DBuildingId = null;
+    world.setHoveredBuilding(null);
+    syncOverlayFocus();
   }
 
   function confirmOpSelection(explicitIds = null) {
@@ -259,8 +281,11 @@ function bootstrap() {
       world.setRadialCursor({ active: false });
       world.setRadialMode(false);
       pointerWorld = world.screenToGround(lastPointerClient.x, lastPointerClient.y);
+      hovered3DBuildingId = pointerWorld?.buildingId || null;
+      world.setHoveredBuilding(hovered3DBuildingId);
       updateDestinationPreviewFromCursor();
       gui.setOpFlowState('move', 2, moveRadiusMeters, selectedNonCombatIds);
+      syncOverlayFocus();
       audio.playClick();
     }
   }
@@ -315,10 +340,13 @@ function bootstrap() {
   }
 
   function focusAgent(agentId) {
+    selectedFocusAgentId = agentId || null;
     const entry = world.agents?.get(agentId);
     if (entry?.currentPos) {
       world.focusWorld(entry.currentPos.x, entry.currentPos.y, entry.currentPos.z);
       world.setSelectedAgents([agentId]);
+      world.spawnShockwave({ x: entry.currentPos.x, y: entry.currentPos.y, z: entry.currentPos.z, colorHex: getFactionColorHex(myFactionId), startR: 0.4, endR: 2.1, duration: 0.4 });
+      syncOverlayFocus();
       audio.playClick();
       return;
     }
@@ -326,6 +354,8 @@ function bootstrap() {
     if (ag) {
       world.focusWorld(ag.x ?? 0, ag.y ?? 0.28, ag.z ?? 0);
       world.setSelectedAgents([agentId]);
+      world.spawnShockwave({ x: ag.x ?? 0, y: ag.y ?? 0.28, z: ag.z ?? 0, colorHex: getFactionColorHex(myFactionId), startR: 0.4, endR: 2.1, duration: 0.4 });
+      syncOverlayFocus();
       audio.playClick();
     }
   }
@@ -416,7 +446,10 @@ function bootstrap() {
         }
         if (guardDragSelectingSpot) {
           pointerWorld = world.screenToGround(e.clientX, e.clientY);
+          hovered3DBuildingId = pointerWorld?.buildingId || null;
+          world.setHoveredBuilding(hovered3DBuildingId);
           updateDestinationPreviewFromCursor();
+          syncOverlayFocus();
           return;
         }
       }
@@ -424,16 +457,24 @@ function bootstrap() {
       if (activeOpType) {
         if (activeOpType === 'deploy') {
           pointerWorld = world.screenToGround(e.clientX, e.clientY);
+          hovered3DBuildingId = pointerWorld?.buildingId || null;
+          world.setHoveredBuilding(hovered3DBuildingId);
           updateDestinationPreviewFromCursor();
         } else if (opStep === 1) {
           pointerWorld = world.screenToGround(e.clientX, e.clientY, { groundPlaneOnly: true });
+          hovered3DBuildingId = null;
+          world.setHoveredBuilding(null);
           updateOpSelectionFromCursor();
         } else if (opStep === 2) {
           pointerWorld = world.screenToGround(e.clientX, e.clientY);
+          hovered3DBuildingId = pointerWorld?.buildingId || null;
+          world.setHoveredBuilding(hovered3DBuildingId);
           updateDestinationPreviewFromCursor();
         }
+        hovered3DAgentId = null;
         world.setHoveredAgent(null);
-        world.setHoveredBuilding(null);
+        gui.setExternalHoveredAgent(null);
+        syncOverlayFocus();
       } else {
         // Throttled 3D world hover reticle & building perimeter outline (max 25Hz for zero overhead!)
         const nowMs = performance.now();
@@ -441,13 +482,20 @@ function bootstrap() {
           lastHoverPickMs = nowMs;
           const picked = world.pickAgentAtScreen(e.clientX, e.clientY);
           if (picked) {
+            hovered3DAgentId = picked.agentId;
+            hovered3DBuildingId = null;
             world.setHoveredAgent(picked.agentId);
             world.setHoveredBuilding(null);
+            gui.setExternalHoveredAgent(picked.agentId);
           } else {
+            hovered3DAgentId = null;
             world.setHoveredAgent(null);
+            gui.setExternalHoveredAgent(null);
             const gHit = world.screenToGround(e.clientX, e.clientY);
-            world.setHoveredBuilding(gHit?.buildingId || null);
+            hovered3DBuildingId = gHit?.buildingId || null;
+            world.setHoveredBuilding(hovered3DBuildingId);
           }
+          syncOverlayFocus();
         }
       }
       world.handlePointerMove(e);
@@ -606,9 +654,11 @@ function bootstrap() {
     const ag = agentsById.get(agentId);
     if (!ag) return;
     if ((ag.factionId || ag.team) === myFactionId) {
+      selectedFocusAgentId = agentId;
       gui.setSelectedAgent(agentId);
       world.setSelectedAgents([agentId]);
       world.spawnShockwave({ x: ag.x ?? 0, y: ag.y ?? 0.28, z: ag.z ?? 0, colorHex: getFactionColorHex(myFactionId), startR: 0.4, endR: 1.8, duration: 0.36 });
+      syncOverlayFocus();
       gui.showToast(`已选中 ${ag.name} · ${ag.weaponName || ''}`, 'info');
       audio.playClick();
     } else {
@@ -627,7 +677,10 @@ function bootstrap() {
       }
     },
     onWelcome: (msg) => {
-      if (msg.factionId !== undefined) myFactionId = msg.factionId || null;
+      if (msg.factionId !== undefined) {
+        myFactionId = msg.factionId || null;
+        if (myFactionId) overlay.setMyFaction(myFactionId);
+      }
       if (msg.snapshot) {
         latestSnapshot = msg.snapshot;
         const list = Array.isArray(msg.snapshot.agents) ? msg.snapshot.agents : [];
@@ -652,7 +705,10 @@ function bootstrap() {
       latestSnapshot = snapshot;
       const list = Array.isArray(snapshot.agents) ? snapshot.agents : [];
       agentsById = new Map(list.map((a) => [a.id, a]));
-      if (snapshot.myFactionId !== undefined) myFactionId = snapshot.myFactionId || null;
+      if (snapshot.myFactionId !== undefined) {
+        myFactionId = snapshot.myFactionId || null;
+        if (myFactionId) overlay.setMyFaction(myFactionId);
+      }
 
       world.syncSnapshot(snapshot, events);
       overlay.syncSnapshot(snapshot, events);
@@ -701,7 +757,11 @@ function bootstrap() {
     getStageCursor: () => world.getCursorStyle(),
     onCastSkill: (agentId, slotIdx) => triggerUseSlot(agentId, slotIdx),
     onSelectAgent: (agentId) => focusAgent(agentId),
-    onHoverAgent: (agentId) => world.setBeaconAgent(agentId),
+    onHoverAgent: (agentId, anchorInfo) => {
+      world.setBeaconAgent(agentId);
+      hoveredCardAnchor = (agentId && anchorInfo) ? { ...anchorInfo, agentId } : null;
+      syncOverlayFocus();
+    },
     onToggleRosterOpAgent: (agentId) => {
       if (!activeOpType || activeOpType === 'deploy' || opStep !== 1) return;
       if (pinnedRosterOpIds.has(agentId)) pinnedRosterOpIds.delete(agentId);
@@ -718,6 +778,7 @@ function bootstrap() {
     onSelectBuilding: (b) => {
       if (!b) return;
       world.focusWorld(b.x, 0.28, b.z);
+      syncOverlayFocus();
       audio.playClick();
     },
     onSelectFloor: (buildingId, floorIndex) => {
