@@ -1031,11 +1031,29 @@ function createCityMovement(metaMap, getRoomModuleAt, getSimContext) {
           }
         }
 
-        // In-combat 「撤离」 tactic: agent stays ON THE 3D FIELD and physically runs away from enemies
-        // toward faction safe vector until combat disengagement completes (NEVER vanishes off-field!)
+        // Best-effort in-combat Move / Guard-at-Spot order: when not mid-exchange, actively break away toward target destination!
+        const hasPendingMoveLike = Boolean(
+          !a.exchange
+          && meta?.pendingOp
+          && meta.pendingOp.dest
+          && (meta.pendingOp.cardType === OPERATION_CARD_TYPES.MOVE || meta.pendingOp.cardType === OPERATION_CARD_TYPES.GUARD),
+        );
+        if (hasPendingMoveLike && a.inCombat) {
+          if (a.decl) a.decl = null;
+          if (a.scout) a.scout = null;
+          pending = true;
+          if (dtMs > 0) {
+            moveAlongBuildingRoute(a, meta.pendingOp.dest, stepDist * 1.12, dtSec);
+          }
+          continue;
+        }
+
+        // In-combat 「撤离」 tactic (or pending 「撤退」 order): agent stays ON THE 3D FIELD and physically runs away from enemies
+        // toward faction safe vector until combat disengagement completes!
         const tacticDisengaging = Boolean(
           !a.exchange
           && (meta?.disengaging
+            || meta?.pendingOp?.cardType === OPERATION_CARD_TYPES.RETREAT
             || (a.inCombat && (meta?.effectiveTactic === TACTIC_MODES.DISENGAGE || ctx.factionTactics?.[a.team] === TACTIC_MODES.DISENGAGE))),
         );
         if (tacticDisengaging && (a.inCombat || meta?.disengaging)) {
@@ -3244,6 +3262,9 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
       lastMovementAdapter.stepFree(simTimeMs);
     }
 
+    // Execute queued in-combat operations the exact tick an agent breaks cleanly out of combat!
+    processPendingOps();
+
     // Auto-redeploy ANY agent (human or AI) whose redeploy countdown has completed
     if (autoRedeploy) {
       const postAdvanceSnap = battle.snapshot();
@@ -3595,6 +3616,12 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
         prepared: (actorObj?.preparedUntil ?? 0) > simTimeMs,
         preparedRemainingMs: Math.max(0, Math.round((actorObj?.preparedUntil ?? 0) - simTimeMs)),
         guarding: Boolean(meta?.guarding),
+        pendingOp: meta?.pendingOp
+          ? {
+            cardType: meta.pendingOp.cardType,
+            dest: meta.pendingOp.dest ? { ...meta.pendingOp.dest } : null,
+          }
+          : null,
         queuedSlot: ra.queuedSlot ?? null,
         combatPhase: ra.phase || 'ready',
         phaseRemainMs,
@@ -3785,6 +3812,70 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
     return { ok: true, rules: normalized };
   }
 
+  function processPendingOps() {
+    let touchedGuard = false;
+    const snap = battle.snapshot();
+    for (const ra of snap.actors) {
+      const meta = metaMap.get(ra.id);
+      if (!meta || !meta.pendingOp) continue;
+      const a = battle.getActor(ra.id);
+      if (!a || a.retreated || a.hp <= 0) {
+        meta.pendingOp = null;
+        continue;
+      }
+      // Wait until cleanly disengaged (not inCombat, not in exchange, not declaring)
+      if (a.inCombat || a.exchange !== null || a.decl !== null) continue;
+
+      const op = meta.pendingOp;
+      meta.pendingOp = null;
+      const upgradeLvl = op.upgradeLvl || 0;
+
+      if (op.cardType === OPERATION_CARD_TYPES.MOVE && op.dest) {
+        meta.guarding = false;
+        meta.guardPost = null;
+        meta.disengaging = false;
+        a.guardFor = [];
+        meta.moveTarget = op.dest;
+        if (upgradeLvl > 0) {
+          meta.moveBoostUntil = simTimeMs + 4000 + upgradeLvl * 1500;
+          meta.moveBoostMult = 1 + upgradeLvl * 0.08;
+        }
+        touchedGuard = true;
+      } else if (op.cardType === OPERATION_CARD_TYPES.PREPARE) {
+        const durSec = SIM_CONFIG.PREPARED_DURATION_SEC + upgradeLvl * 3;
+        a.preparedUntil = simTimeMs + durSec * 1000;
+      } else if (op.cardType === OPERATION_CARD_TYPES.GUARD) {
+        meta.disengaging = false;
+        meta.guarding = true;
+        meta.guardPost = op.dest || null;
+        meta.moveTarget = op.dest || null;
+        if (Number.isFinite(op.facingDeg)) {
+          const facingRad = (op.facingDeg * Math.PI) / 180;
+          meta.guardFacingDeg = op.facingDeg;
+          a.body.yaw = facingRad;
+          a.body.heading = { x: Math.sin(facingRad), y: Math.cos(facingRad) };
+        }
+        a.guardFor = snap.actors.filter((x) => x.team === a.team && !x.retreated && x.hp > 0).map((x) => x.id);
+        touchedGuard = true;
+      } else if (op.cardType === OPERATION_CARD_TYPES.RETREAT) {
+        meta.moveTarget = null;
+        meta.guarding = false;
+        meta.guardPost = null;
+        meta.disengaging = false;
+        a.guardFor = [];
+        if (battle.withdraw(a.id, true)) {
+          if (upgradeLvl > 0) {
+            a.returnAt = Math.max(simTimeMs + 4500, a.returnAt - upgradeLvl * 600);
+          }
+        }
+        touchedGuard = true;
+      }
+    }
+    if (touchedGuard) {
+      syncGuardModifiers(battle.snapshot());
+    }
+  }
+
   function castOperation(factionId, { cardType, agentIds = [], target = {} } = {}) {
     const f = factionState.get(factionId);
     if (!f) return { ok: false, error: '未知阵营' };
@@ -3869,13 +3960,70 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
     }
 
     let applied = 0;
+    let queuedInCombat = 0;
     for (const id of agentIds) {
       const a = battle.getActor(id);
       const meta = metaMap.get(id);
       if (!a || !meta || a.retreated || a.hp <= 0) continue;
-      // Strict rule: Operations Cards only affect NON-COMBAT alive agents
-      if (a.inCombat || a.exchange !== null || a.decl !== null) continue;
+      const busyInCombat = Boolean(a.inCombat || a.exchange !== null || a.decl !== null);
 
+      if (busyInCombat) {
+        // Rule update: In-combat agents accept operation orders, actively strive to execute or disengage, and complete upon leaving combat!
+        if (cardType === OPERATION_CARD_TYPES.MOVE) {
+          const dest = resolveDest(target);
+          if (dest) {
+            meta.guarding = false;
+            meta.guardPost = null;
+            meta.disengaging = true;
+            meta.moveTarget = dest;
+            if (!a.exchange) {
+              a.decl = null;
+              a.scout = null;
+            }
+            meta.pendingOp = { cardType, dest, upgradeLvl };
+            applied++;
+            queuedInCombat++;
+          }
+        } else if (cardType === OPERATION_CARD_TYPES.PREPARE) {
+          meta.pendingOp = { cardType, dest: null, upgradeLvl };
+          applied++;
+          queuedInCombat++;
+        } else if (cardType === OPERATION_CARD_TYPES.GUARD) {
+          const guardDest = resolveDest(target);
+          const facingDeg = target && Number.isFinite(Number(target.facingDeg)) ? normalizeDeg(target.facingDeg) : null;
+          meta.pendingOp = { cardType, dest: guardDest, facingDeg, upgradeLvl };
+          if (!guardDest) {
+            // Immediate defensive brace in place even while in combat!
+            meta.guarding = true;
+            meta.guardPost = null;
+            a.guardFor = [...allyIds];
+          } else {
+            meta.disengaging = true;
+            meta.moveTarget = guardDest;
+            if (!a.exchange) {
+              a.decl = null;
+              a.scout = null;
+            }
+          }
+          applied++;
+          queuedInCombat++;
+        } else if (cardType === OPERATION_CARD_TYPES.RETREAT) {
+          meta.guarding = false;
+          meta.guardPost = null;
+          meta.disengaging = true;
+          if (!a.exchange) {
+            a.decl = null;
+            a.scout = null;
+          }
+          meta.pendingOp = { cardType, dest: null, upgradeLvl };
+          applied++;
+          queuedInCombat++;
+        }
+        continue;
+      }
+
+      // Out of combat -> execute immediately!
+      meta.pendingOp = null;
       if (cardType === OPERATION_CARD_TYPES.MOVE) {
         const dest = resolveDest(target);
         if (dest) {
@@ -3925,7 +4073,7 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
     }
 
     if (applied === 0) {
-      return { ok: false, error: '所选代理人均在交战中或无法执行该行动牌' };
+      return { ok: false, error: '当前无可响应的在场代理人' };
     }
 
     // Apply guard modifiers immediately so snapshot reflects them right away
@@ -3940,9 +4088,10 @@ export function createWorldSim({ roomId = 'main', seed = 417, mode = 'city', aut
       cardType,
       factionId,
       applied,
+      queuedInCombat,
       effectText: `执行 ${cardType} (${applied}名代理人)`,
     });
-    return { ok: true, applied, cooldownMs: maxCd };
+    return { ok: true, applied, queuedInCombat, cooldownMs: maxCd };
   }
 
   function installLightPointChip(actor, meta, chipId) {

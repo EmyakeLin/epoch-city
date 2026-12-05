@@ -130,7 +130,7 @@
     }
 
     function syncSelectedByRadius() {
-      const candidates = state.agents.filter((a) => a.onField && a.status !== 'combat');
+      const candidates = state.agents.filter((a) => a.onField);
       if (candidates.length === 0) {
         state.selectedOutOfCombatIds = [];
         return;
@@ -195,9 +195,8 @@
         return;
       }
       const onFieldAgents = state.agents.filter((a) => a.onField);
-      const outAgents = onFieldAgents.filter((a) => a.status !== 'combat');
-      if (outAgents.length === 0) {
-        showToast(onFieldAgents.length === 0 ? '代理人均在待命或休整中' : '在场代理人均在交战中', 'warn');
+      if (onFieldAgents.length === 0) {
+        showToast('代理人均在待命或休整中', 'warn');
         return;
       }
       // UNIFIED FLOW for ALL 4 cards (行动 / 战备 / 守御 / 撤退): Click card -> Silky Select -> Confirm!
@@ -485,7 +484,7 @@
               if (typeof opts.onTreat === 'function') opts.onTreat(ag.id);
               showToast(`医疗加速：${ag.name} 整备缩减 60%`, 'safe');
             }
-          } else if (state.activeOperation && state.activeOperation !== 'deploy' && state.moveStep === 1 && ag.onField && ag.status !== 'combat') {
+          } else if (state.activeOperation && state.activeOperation !== 'deploy' && state.moveStep === 1 && ag.onField) {
             if (state.liveMode && typeof opts.onToggleRosterOpAgent === 'function') {
               opts.onToggleRosterOpAgent(ag.id);
             } else {
@@ -667,20 +666,21 @@
         const hit = updateHoverState(pt);
         if (stageDragPointerId !== null && !isModalBlocking()) {
           if (typeof opts.onStagePointer === 'function') opts.onStagePointer('pointermove', evt);
-          canvas.style.cursor = typeof opts.getStageCursor === 'function' ? opts.getStageCursor() : 'grabbing';
+          canvas.style.cursor = typeof opts.getStageCursor === 'function' ? opts.getStageCursor() : 'default';
           return;
         }
         if (!hit && !isModalBlocking()) {
           if (typeof opts.onStagePointer === 'function') opts.onStagePointer('pointermove', evt);
           canvas.style.cursor = state.activeOperation
             ? 'crosshair'
-            : (typeof opts.getStageCursor === 'function' ? opts.getStageCursor() : 'grab');
+            : (typeof opts.getStageCursor === 'function' ? opts.getStageCursor() : 'default');
         } else {
           canvas.style.cursor = hit ? 'pointer' : 'default';
         }
       });
 
       canvas.addEventListener('pointerdown', (evt) => {
+        if (evt.button === 1) evt.preventDefault();
         const pt = getCanvasCoords(evt);
         const hit = updateHoverState(pt);
         if (isModalBlocking()) {
@@ -732,14 +732,14 @@
       canvas.addEventListener('wheel', (evt) => {
         const pt = getCanvasCoords(evt);
         const tr = currentLayout.tacticRect;
-        if (tr && !isModalBlocking() && pt.x >= tr.x && pt.x <= tr.x + tr.w && pt.y >= tr.y && pt.y <= tr.y + tr.h && state.zones.length > 1) {
+        if (tr && !evt.altKey && !isModalBlocking() && pt.x >= tr.x && pt.x <= tr.x + tr.w && pt.y >= tr.y && pt.y <= tr.y + tr.h && state.zones.length > 1) {
           evt.preventDefault();
           const step = evt.deltaY > 0 ? 1 : -1;
           selectZoneIndex((state.activeZoneIndex + step + state.zones.length) % state.zones.length, true);
           return;
         }
         const hit = L.hitTest(currentLayout, pt.x, pt.y);
-        if (!hit && !isModalBlocking() && typeof opts.onStagePointer === 'function') {
+        if ((evt.altKey || !hit) && !isModalBlocking() && typeof opts.onStagePointer === 'function') {
           evt.preventDefault();
           opts.onStagePointer('wheel', evt);
         }
@@ -776,7 +776,7 @@
           selectZoneIndex((state.activeZoneIndex + step + state.zones.length) % state.zones.length, false);
           return;
         }
-        if (state.activeOperation && state.activeOperation !== 'deploy' && state.moveStep === 1 && !state.activeOverlay) {
+        if (evt.altKey && state.activeOperation && state.activeOperation !== 'deploy' && state.moveStep === 1 && !state.activeOverlay) {
           evt.preventDefault();
           const scale = evt.deltaY < 0 ? 1.15 : 0.87;
           state.radialRadiusMeters = Math.max(1.4, Math.min(22, Math.round(state.radialRadiusMeters * scale * 10) / 10));

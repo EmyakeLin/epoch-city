@@ -956,3 +956,93 @@ test('核心法则：手动选点部署（零自动复活）、撤离实地脱�
   assert.equal(reachedControlFloor, true, 'Clicking a closed building without floorIndex must auto-route to its ROOM_CONTROL floor');
   assert.equal(capturedSpire, true, 'Agents auto-routed to closed building control room must capture it cleanly');
 });
+
+test('战斗中派发操作指令：交战中可接单、尽力执行并在脱战后自动完成（行动/守御/战备/撤退）', () => {
+  const sim = createWorldSim({ roomId: 'incombat_orders_check', seed: 606, mode: '5v5' });
+  sim.setFactionAi('f1', false);
+  sim.setFactionAi('f2', false);
+
+  let fighters = [];
+  for (let i = 0; i < 180; i++) {
+    sim.step(50);
+    const s = sim.getSnapshot();
+    fighters = s.agents.filter((a) => a.factionId === 'f1' && a.alive && !a.retreated && a.inCombat);
+    if (fighters.length >= 3) break;
+  }
+  assert.ok(fighters.length >= 3, `Expected >= 3 f1 fighters in active combat, got ${fighters.length}`);
+
+  // 1. 战斗中派发「行动」：立刻返回 ok + queuedInCombat=1 + pendingOp，并尽力向目标拉扯，脱战后继续抵达！
+  const mover = fighters[0];
+  const moveDest = { x: -38, z: -12 };
+  const moveRes = sim.castOperation('f1', { cardType: 'move', agentIds: [mover.id], target: moveDest });
+  assert.equal(moveRes.ok, true);
+  assert.equal(moveRes.applied, 1);
+  assert.equal(moveRes.queuedInCombat, 1);
+  const moverSnap1 = sim.getSnapshot().agents.find((a) => a.id === mover.id);
+  assert.equal(moverSnap1.pendingOp?.cardType, 'move');
+
+  // 2. 战斗中派发原地「守御」：立刻开启 guarding 姿态 + 排入 pendingOp
+  const guarder = fighters[1];
+  const guardRes = sim.castOperation('f1', { cardType: 'guard', agentIds: [guarder.id], target: {} });
+  assert.equal(guardRes.ok, true);
+  assert.equal(guardRes.queuedInCombat, 1);
+  const guardSnap1 = sim.getSnapshot().agents.find((a) => a.id === guarder.id);
+  assert.equal(guardSnap1.guarding, true);
+
+  // 3. 战斗中派发「战备」与「撤退」：排入 pendingOp，待脱战后分别激活战备状态与计划撤退！
+  const prepper = fighters[2];
+  const prepRes = sim.castOperation('f1', { cardType: 'prepare', agentIds: [prepper.id] });
+  assert.equal(prepRes.ok, true);
+  assert.equal(prepRes.queuedInCombat, 1);
+  assert.equal(sim.getSnapshot().agents.find((a) => a.id === prepper.id)?.pendingOp?.cardType, 'prepare');
+
+  // 令 f2 撤离，先验证 mover 即使在己方仍为 hold 时也会主动拉扯脱战并奔向目标点；随后 f1 脱战验证 prepper 自动激活战备！
+  sim.setTactic('f2', 'disengage');
+  let moverCompleted = false;
+  let prepCompleted = false;
+  const startDistToDest = Math.hypot(mover.x - moveDest.x, mover.z - moveDest.z);
+  for (let i = 0; i < 360; i++) {
+    sim.step(50);
+    if (i === 120) sim.setTactic('f1', 'disengage');
+    const snap = sim.getSnapshot();
+    const curMover = snap.agents.find((a) => a.id === mover.id);
+    if (curMover && !curMover.inCombat && curMover.pendingOp === null && Math.hypot(curMover.x - moveDest.x, curMover.z - moveDest.z) < startDistToDest - 4) {
+      moverCompleted = true;
+    }
+    const curPrep = snap.agents.find((a) => a.id === prepper.id);
+    if (curPrep && !curPrep.inCombat && curPrep.prepared && curPrep.pendingOp === null) {
+      prepCompleted = true;
+    }
+    if (moverCompleted && prepCompleted) break;
+  }
+  assert.equal(moverCompleted, true, 'In-combat MOVE order must pull out and continue toward destination upon leaving combat');
+  assert.equal(prepCompleted, true, 'In-combat PREPARE order must activate prepared buff immediately upon leaving combat');
+
+  // 4. 再测试战斗中派发「撤退」：尽力脱战后自动执行计划撤退离场！
+  const retSim = createWorldSim({ roomId: 'incombat_retreat_check', seed: 607, mode: '5v5' });
+  retSim.setFactionAi('f1', false);
+  retSim.setFactionAi('f2', false);
+  let retFighter = null;
+  for (let i = 0; i < 180; i++) {
+    retSim.step(50);
+    retFighter = retSim.getSnapshot().agents.find((a) => a.factionId === 'f1' && a.alive && !a.retreated && a.inCombat);
+    if (retFighter) break;
+  }
+  assert.ok(retFighter, 'Expected an in-combat f1 fighter for retreat test');
+  const retRes = retSim.castOperation('f1', { cardType: 'retreat', agentIds: [retFighter.id] });
+  assert.equal(retRes.ok, true);
+  assert.equal(retRes.queuedInCombat, 1);
+  assert.equal(retSim.getSnapshot().agents.find((a) => a.id === retFighter.id)?.pendingOp?.cardType, 'retreat');
+
+  retSim.setTactic('f2', 'disengage');
+  let retreatedAfterDisengage = false;
+  for (let i = 0; i < 360; i++) {
+    retSim.step(50);
+    const cur = retSim.getSnapshot().agents.find((a) => a.id === retFighter.id);
+    if (cur && cur.retreated) {
+      retreatedAfterDisengage = true;
+      break;
+    }
+  }
+  assert.equal(retreatedAfterDisengage, true, 'In-combat RETREAT order must disengage and execute recall once out of combat');
+});

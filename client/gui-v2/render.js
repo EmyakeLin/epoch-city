@@ -786,7 +786,7 @@
     ctx.fillStyle = COLOR.factionBlue;
     ctx.fillRect(or.x + 10, or.y + 6, 5, 14);
     P.drawText(ctx, '操作', or.x + 21, or.y + 13.5, 100, P.font(800, 12, 'sans'), COLOR.textOnDark, 'left', 'middle');
-    const outCount = state.agents.filter((a) => a.onField && a.status !== 'combat').length;
+    const outCount = state.agents.filter((a) => a.onField).length;
     P.drawText(ctx, `${outCount}`, or.x + or.w - 14, or.y + 13.5, 60, P.font(800, 11, 'mono'), COLOR.factionAmber, 'right', 'middle');
 
     for (let i = 0; i < layout.opCards.length; i += 1) {
@@ -1205,8 +1205,8 @@
       msg = `部署 · ${depAg ? depAg.name : '代理人'} · 点击地图落点`;
     } else if (state.moveStep === 1) {
       msg = card.id === 'guard'
-        ? `${card.name}  R${rText}m  ${cnt}人 · 单击原地 / 拖至防点`
-        : `${card.name}  R${rText}m  ${cnt}人`;
+        ? `${card.name}  R${rText}m  ${cnt}人 · 单击原地 / 拖至防点  (Alt+滚轮)`
+        : `${card.name}  R${rText}m  ${cnt}人  (Alt+滚轮)`;
     } else if (card.id === 'move') {
       msg = `${card.name}  ${cnt}人 · 点击落点`;
     } else if (card.id === 'guard') {

@@ -17,9 +17,40 @@
  */
 
 import * as THREE from 'three';
-import { SIM_CONFIG } from '../../shared/spec.js';
+import { SIM_CONFIG, getFloorY } from '../../shared/spec.js';
 
 const GROUND_FX_Y = 0.296;
+
+function segmentIntersectsAABB(ax, ay, az, bx, by, bz, minX, minY, minZ, maxX, maxY, maxZ, tMinClamp = 0.01, tMaxClamp = 0.96) {
+  let tmin = tMinClamp;
+  let tmax = tMaxClamp;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+
+  const checkAxis = (origin, dir, lo, hi) => {
+    if (Math.abs(dir) < 1e-6) {
+      return origin >= lo && origin <= hi;
+    }
+    const invD = 1 / dir;
+    let t0 = (lo - origin) * invD;
+    let t1 = (hi - origin) * invD;
+    if (t0 > t1) {
+      const tmp = t0;
+      t0 = t1;
+      t1 = tmp;
+    }
+    if (t0 > tmin) tmin = t0;
+    if (t1 < tmax) tmax = t1;
+    return tmax >= tmin;
+  };
+
+  return (
+    checkAxis(ax, dx, minX, maxX)
+    && checkAxis(ay, dy, minY, maxY)
+    && checkAxis(az, dz, minZ, maxZ)
+  );
+}
 
 // ---------------------------------------------------------------------------
 // 1. ZERO-DEP STATIC GEOMETRY BATCHER & REALTIME CITY OPTIMIZER
@@ -653,6 +684,146 @@ export class TacticalFXEngine {
     this._buildDestinationPreview();
     this._buildHoverAndBeaconRigs();
     this._buildShockwavePool();
+    this._ghostedBuildings = new Set();
+  }
+
+  _ensureBuildingGhostPairs(b) {
+    if (b._ghostPairs) return b._ghostPairs;
+    const pairs = [];
+    const seenMeshes = new Set();
+    const clonedByOrig = new Map();
+    const visitRoot = (rootObj) => {
+      if (!rootObj) return;
+      rootObj.traverse((o) => {
+        if (!o.isMesh || !o.material || Array.isArray(o.material) || seenMeshes.has(o)) return;
+        if (o === b.roof?.beaconOrb || o === b.roof?.haloMesh) return;
+        seenMeshes.add(o);
+        const origMat = o.material;
+        let ghostMat = clonedByOrig.get(origMat);
+        if (!ghostMat) {
+          ghostMat = origMat.clone();
+          ghostMat.transparent = true;
+          ghostMat.depthWrite = false;
+          ghostMat.needsUpdate = true;
+          clonedByOrig.set(origMat, ghostMat);
+        }
+        pairs.push({
+          mesh: o,
+          origMat,
+          origOpacity: typeof origMat.opacity === 'number' ? origMat.opacity : 1.0,
+          ghostMat,
+        });
+      });
+    };
+    visitRoot(b._closedShell);
+    visitRoot(b.roof?.group);
+    if (Array.isArray(b.floorGroups)) {
+      for (const fg of b.floorGroups) visitRoot(fg);
+    }
+    if (Array.isArray(b.facadePanelsByFloor)) {
+      for (const floorPanels of b.facadePanelsByFloor) {
+        for (const panel of floorPanels || []) {
+          visitRoot(panel?.group);
+        }
+      }
+    }
+    b._ghostPairs = pairs;
+    b._ghostMats = [...clonedByOrig.values()];
+    b._occlusionAlpha = 1.0;
+    b._ghostApplied = false;
+    return pairs;
+  }
+
+  /**
+   * Analytic ray-vs-AABB occlusion ghosting: whenever ANY building occludes one of our own friendly agents
+   * from the camera eye (either standing behind it or inside a closed building), smoothly fade that obstacle!
+   */
+  updateOcclusionGhosting(dt, cameraPos, agentsMap, myFactionId) {
+    if (!this.city || !Array.isArray(this.city.buildings) || !cameraPos || !agentsMap || !myFactionId) return;
+    const safeDt = Math.min(0.05, Math.max(0.001, dt || 0.016));
+    const camX = cameraPos.x;
+    const camY = cameraPos.y;
+    const camZ = cameraPos.z;
+
+    const myAgentCoords = [];
+    for (const entry of agentsMap.values()) {
+      if (!entry || entry.retreated || !entry.rig?.root?.visible) continue;
+      if (entry.factionId !== myFactionId) continue;
+      myAgentCoords.push(entry.currentPos.x, entry.currentPos.y + 0.92, entry.currentPos.z);
+    }
+
+    const fadeRate = 1 - Math.exp(-safeDt * 12.5);
+    const buildings = this.city.buildings;
+
+    for (let bi = 0; bi < buildings.length; bi++) {
+      const b = buildings[bi];
+      const r = b.recipe || b;
+      const hw = (r.width || 16) * 0.5 + 0.15;
+      const hd = (r.depth || 14) * 0.5 + 0.15;
+      const minX = r.x - hw;
+      const maxX = r.x + hw;
+      const minZ = r.z - hd;
+      const maxZ = r.z + hd;
+      const floorsCount = Array.isArray(r.floors) ? r.floors.length : (Number(r.floors) || 3);
+      const minY = 0.25;
+      const maxY = getFloorY(floorsCount) + 1.4;
+
+      let occluded = false;
+      for (let i = 0; i < myAgentCoords.length; i += 3) {
+        const ax = myAgentCoords[i];
+        const ay = myAgentCoords[i + 1];
+        const az = myAgentCoords[i + 2];
+        const insideBuilding = ax >= minX && ax <= maxX && az >= minZ && az <= maxZ && ay <= maxY;
+        if (insideBuilding) {
+          if (!b.cutawayEnabled) {
+            occluded = true;
+            break;
+          }
+          continue;
+        }
+        if (segmentIntersectsAABB(camX, camY, camZ, ax, ay, az, minX, minY, minZ, maxX, maxY, maxZ, 0.01, 0.96)) {
+          occluded = true;
+          break;
+        }
+      }
+
+      const targetAlpha = occluded ? 0.22 : 1.0;
+      const prevAlpha = typeof b._occlusionAlpha === 'number' ? b._occlusionAlpha : 1.0;
+      if (!occluded && prevAlpha >= 0.995 && !b._ghostApplied) continue;
+
+      const pairs = this._ensureBuildingGhostPairs(b);
+      this._ghostedBuildings.add(b);
+      const nextAlpha = prevAlpha + (targetAlpha - prevAlpha) * fadeRate;
+      b._occlusionAlpha = nextAlpha;
+
+      if (nextAlpha >= 0.985 && !occluded) {
+        b._occlusionAlpha = 1.0;
+        if (b._ghostApplied) {
+          for (let k = 0; k < pairs.length; k++) {
+            pairs[k].mesh.material = pairs[k].origMat;
+          }
+          b._ghostApplied = false;
+        }
+      } else {
+        if (!b._ghostApplied) {
+          for (let k = 0; k < pairs.length; k++) {
+            pairs[k].mesh.material = pairs[k].ghostMat;
+          }
+          b._ghostApplied = true;
+        }
+        for (let k = 0; k < pairs.length; k++) {
+          const p = pairs[k];
+          p.ghostMat.opacity = Math.max(0.06, p.origOpacity * nextAlpha);
+          if (p.origMat.color && p.ghostMat.color) p.ghostMat.color.copy(p.origMat.color);
+          if (p.origMat.emissive && p.ghostMat.emissive) {
+            p.ghostMat.emissive.copy(p.origMat.emissive);
+            if (typeof p.origMat.emissiveIntensity === 'number') {
+              p.ghostMat.emissiveIntensity = p.origMat.emissiveIntensity;
+            }
+          }
+        }
+      }
+    }
   }
 
   _makeFlatMat(colorHex, opacity, extra = {}) {
@@ -1289,6 +1460,20 @@ export class TacticalFXEngine {
   dispose() {
     this._auraTex.dispose();
     this._beaconTex.dispose();
+    if (this._ghostedBuildings) {
+      for (const b of this._ghostedBuildings) {
+        if (Array.isArray(b._ghostPairs) && b._ghostApplied) {
+          for (const pair of b._ghostPairs) pair.mesh.material = pair.origMat;
+          b._ghostApplied = false;
+        }
+        if (Array.isArray(b._ghostMats)) {
+          for (const gm of b._ghostMats) gm.dispose();
+        }
+        b._ghostPairs = null;
+        b._ghostMats = null;
+      }
+      this._ghostedBuildings.clear();
+    }
     this.root.traverse((o) => {
       if (o.geometry) o.geometry.dispose();
       if (o.material) {

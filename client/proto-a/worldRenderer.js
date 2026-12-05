@@ -586,6 +586,8 @@ export class WorldRenderer {
     }
     this.canvas = canvasEl;
     this.options = options;
+    this.myFactionId = options.myFactionId || 'f1';
+    this._leftClickDown = null;
 
     this.fovYDeg = DEFAULT_FOV_Y_DEG;
     this.fovYRad = THREE.MathUtils.degToRad(DEFAULT_FOV_Y_DEG);
@@ -753,14 +755,18 @@ export class WorldRenderer {
   }
 
   _updateCursorStyle() {
-    let next = 'grab';
+    let next = 'default';
     if (this._radialMode) next = 'crosshair';
     else if (this._panDrag.active && this._panDrag.moved) next = 'grabbing';
-    else if (this._orbitDrag.active) next = 'grabbing';
+    else if (this._orbitDrag.active) next = 'move';
     this._cursorStyle = next;
     if (this.canvas && this.canvas.style) {
       this.canvas.style.cursor = next;
     }
+  }
+
+  setMyFaction(factionId) {
+    if (factionId) this.myFactionId = factionId;
   }
 
   getCursorStyle() {
@@ -787,6 +793,21 @@ export class WorldRenderer {
     this.camTargetFocus.set(Number(x) || 0, Number(y) || 0, Number(z) || 0);
     this._clampFocusToBounds(this.camTargetFocus);
     this._panVelocity.set(0, 0, 0);
+  }
+
+  /**
+   * Close-up street-level tactical focus (tighter scale & lower immersive pitch instead of steep top-down!).
+   */
+  focusCloseUp(x, y = GROUND_WALK_Y, z = 0, { dist = 18, pitchDeg = 30 } = {}) {
+    this.focusWorld(x, y, z);
+    this.camTargetDist = THREE.MathUtils.clamp(Math.min(this.camTargetDist, dist), MIN_CAM_DIST, dist);
+    this.camTargetPitch = THREE.MathUtils.clamp(THREE.MathUtils.degToRad(pitchDeg), MIN_CAM_PITCH_RAD, MAX_CAM_PITCH_RAD);
+  }
+
+  trackCloseUp(x, y = GROUND_WALK_Y, z = 0, { dist = 16.5, pitchDeg = 29 } = {}) {
+    this.trackWorldPos(x, y, z);
+    this.camTargetDist = THREE.MathUtils.clamp(Math.min(this.camTargetDist, dist), MIN_CAM_DIST, dist);
+    this.camTargetPitch = THREE.MathUtils.clamp(THREE.MathUtils.degToRad(pitchDeg), MIN_CAM_PITCH_RAD, MAX_CAM_PITCH_RAD);
   }
 
   setDirectCanvasInput(enabled) {
@@ -857,19 +878,15 @@ export class WorldRenderer {
 
   handlePointerDown(e) {
     if (!e || !this._markEventHandled(e)) return false;
-    if (e.button === 2 || e.button === 1) {
-      this._orbitDrag.active = true;
-      this._orbitDrag.button = e.button;
-      this._orbitDrag.startX = e.clientX;
-      this._orbitDrag.startY = e.clientY;
-      this._orbitDrag.lastX = e.clientX;
-      this._orbitDrag.lastY = e.clientY;
-      this._orbitDrag.moved = false;
-      this._updateCursorStyle();
+    // Left mouse button (button === 0) NEVER drags/pans the camera — pure click interaction only!
+    if (e.button === 0) {
+      this._leftClickDown = { x: e.clientX, y: e.clientY };
       return true;
     }
-    if (e.button === 0) {
+    // Middle button (or Shift + Right button) pans the map smoothly
+    if (e.button === 1 || (e.button === 2 && e.shiftKey)) {
       this._panDrag.active = true;
+      this._panDrag.button = e.button;
       this._panDrag.pointerId = e.pointerId ?? null;
       this._panDrag.startX = e.clientX;
       this._panDrag.startY = e.clientY;
@@ -879,6 +896,19 @@ export class WorldRenderer {
       this._panDrag.planeY = this.camFocus.y;
       this._panDrag.lastTimeMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
       this._panVelocity.set(0, 0, 0);
+      this._updateCursorStyle();
+      return true;
+    }
+    // Right button drag orbits 3D camera yaw/pitch
+    if (e.button === 2) {
+      this._orbitDrag.active = true;
+      this._orbitDrag.button = e.button;
+      this._orbitDrag.startX = e.clientX;
+      this._orbitDrag.startY = e.clientY;
+      this._orbitDrag.lastX = e.clientX;
+      this._orbitDrag.lastY = e.clientY;
+      this._orbitDrag.moved = false;
+      this._updateCursorStyle();
       return true;
     }
     return false;
@@ -951,22 +981,21 @@ export class WorldRenderer {
       consumed = true;
     }
 
-    if (e.button === 0 && this._panDrag.active) {
-      const wasClick = !this._panDrag.moved;
+    if (this._panDrag.active && (e.button === this._panDrag.button || e.button === 1)) {
       this._panDrag.active = false;
       this._panDrag.moved = false;
       this._updateCursorStyle();
-
-      if (wasClick && !this._radialMode) {
-        this._panVelocity.set(0, 0, 0);
+      const speed = Math.hypot(this._panVelocity.x, this._panVelocity.z);
+      const maxReleaseSpeed = Math.max(18, this.camDist * 1.15);
+      if (speed > maxReleaseSpeed) {
+        this._panVelocity.multiplyScalar(maxReleaseSpeed / speed);
+      }
+      consumed = true;
+    }
+    if (e.button === 0 && this._leftClickDown) {
+      this._leftClickDown = null;
+      if (!this._radialMode) {
         this._handleLeftClickOrDoubleClick(e.clientX, e.clientY);
-      } else {
-        // Clamp release inertia so quick flicks feel silky and controlled
-        const speed = Math.hypot(this._panVelocity.x, this._panVelocity.z);
-        const maxReleaseSpeed = Math.max(18, this.camDist * 1.15);
-        if (speed > maxReleaseSpeed) {
-          this._panVelocity.multiplyScalar(maxReleaseSpeed / speed);
-        }
       }
       consumed = true;
     }
@@ -976,6 +1005,7 @@ export class WorldRenderer {
   handlePointerCancel() {
     this._orbitDrag.active = false;
     this._panDrag.active = false;
+    this._leftClickDown = null;
     this._panVelocity.set(0, 0, 0);
     this._updateCursorStyle();
   }
@@ -984,14 +1014,13 @@ export class WorldRenderer {
     if (!e || !this._markEventHandled(e)) return false;
     if (typeof e.preventDefault === 'function') e.preventDefault();
 
-    if (this._radialMode) {
-      if (this._onRadialWheel) {
-        this._onRadialWheel(e.deltaY, e);
-      }
+    // Alt + Wheel resizes the selection aura; plain Wheel ALWAYS zooms the 3D scene smoothly!
+    if (e.altKey && this._onRadialWheel) {
+      this._onRadialWheel(e.deltaY, e);
       return true;
     }
 
-    // Smooth logarithmic zoom across 12m ~ 85m (normalized across mouse wheels & trackpads)
+    // Smooth logarithmic zoom across 12m ~ 95m (normalized across mouse wheels & trackpads)
     let dy = Number(e.deltaY) || 0;
     if (e.deltaMode === 1) dy *= 32;
     else if (e.deltaMode === 2) dy *= 400;
@@ -2370,6 +2399,8 @@ export class WorldRenderer {
         this.camera.position.add(shake);
         this.camera.updateMatrixWorld(true);
       }
+      // Smoothly ghost any building/obstacle occluding our own friendly agents from the camera eye!
+      this.tacticalFX.updateOcclusionGhosting(safeDt, this.camera.position, this.agents, this.myFactionId);
     }
 
     // 8. Render 3D scene

@@ -1425,6 +1425,7 @@ export class ClashOverlay {
         guarding: Boolean(a.guarding),
         prepared: Boolean(a.prepared),
         disengaging: Boolean(a.disengaging),
+        pendingOp: a.pendingOp ? { ...a.pendingOp } : null,
         moving: Boolean(a.moveTarget || a.animState === 'move'),
         buildingId: a.buildingId || null,
         floorIndex: typeof a.floorIndex === 'number' ? a.floorIndex : 0,
@@ -1484,6 +1485,7 @@ export class ClashOverlay {
       st.guarding = Boolean(a.guarding);
       st.prepared = Boolean(a.prepared);
       st.disengaging = Boolean(a.disengaging);
+      st.pendingOp = a.pendingOp ? { ...a.pendingOp } : null;
       st.moving = Boolean(a.moveTarget || a.animState === 'move');
       st.buildingId = a.buildingId || null;
       st.floorIndex = typeof a.floorIndex === 'number' ? a.floorIndex : 0;
@@ -4586,7 +4588,7 @@ export class ClashOverlay {
         ctx.fillText(actionMsg, cx, ay + ah * 0.5 + 0.5);
       } else if (isHovered && !this.focus.activeOpType) {
         const hasFacility = Boolean(facTag && b.facilityKind !== 'clinic');
-        const hintMsg = hasFacility ? `[F] 进入${facTag}  ·  Alt+滚轮 剖切` : 'Alt+滚轮 剖切  ·  双击展开';
+        const hintMsg = hasFacility ? `[F] 进入${facTag}  ·  Shift+滚轮 剖切` : 'Shift+滚轮 剖切  ·  双击展开';
         ctx.font = '700 9.5px "PingFang SC", "Microsoft YaHei", sans-serif';
         const hw = ctx.measureText(hintMsg).width + 14;
         const hh = 17;
@@ -4666,7 +4668,11 @@ export class ClashOverlay {
         }
       }
       if (!stateChip) {
-        if (agent.disengaging) { stateChip = '撤离'; stateCol = '#F0A202'; }
+        if (agent.pendingOp) {
+          const pMap = { move: '待行动', prepare: '待战备', guard: '待守御', retreat: '待撤退' };
+          stateChip = pMap[agent.pendingOp.cardType] || '待执行';
+          stateCol = '#F0A202';
+        } else if (agent.disengaging) { stateChip = '撤离'; stateCol = '#F0A202'; }
         else if (agent.inCombat) { stateChip = '交战'; stateCol = '#E63229'; }
         else if (agent.guarding) { stateChip = '守御'; stateCol = '#00A372'; }
         else if (agent.prepared) { stateChip = '战备'; stateCol = '#F0A202'; }
